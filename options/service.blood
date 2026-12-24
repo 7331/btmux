@@ -1,0 +1,119 @@
+namespace btmux
+
+fn fetch_automatic_rename(server: Server, target: Target) -> bool {
+    server.windows[target.window_position].options.automatic_rename
+        ?? server.global_options.automatic_rename
+        ?? DEFAULT_AUTOMATIC_RENAME
+}
+
+fn fetch_remain_on_exit(server: Server, target: Target) -> RemainOnExit {
+    server.panes[target.pane_position].options.remain_on_exit
+        ?? server.windows[target.window_position].options.remain_on_exit
+        ?? server.global_options.remain_on_exit
+        ?? DEFAULT_REMAIN_ON_EXIT
+}
+
+fn fetch_history_limit(server: Server, session_options: Options) -> u64 {
+    session_options.history_limit_lines ?? server.global_options.history_limit_lines ?? DEFAULT_HISTORY_LIMIT_LINES
+}
+
+/// What is set in one place. Everybody's options always have a value.
+fn fetch_options(server: Server, scope: OptionScope) -> Options {
+    match scope {
+        .Global => Options {
+            automatic_rename: .Some(server.global_options.automatic_rename ?? DEFAULT_AUTOMATIC_RENAME),
+            history_limit_lines: .Some(server.global_options.history_limit_lines ?? DEFAULT_HISTORY_LIMIT_LINES),
+            remain_on_exit: .Some(server.global_options.remain_on_exit ?? DEFAULT_REMAIN_ON_EXIT),
+        },
+        .Session(position) => server.sessions[position].options,
+        .Window(position) => server.windows[position].options,
+        .Pane(position) => server.panes[position].options,
+    }
+}
+
+fn save_options(mut server: Server, scope: OptionScope, options: Options) {
+    match scope {
+        .Global => server.global_options = options,
+        .Session(position) => server.sessions[position].options = options,
+        .Window(position) => server.windows[position].options = options,
+        .Pane(position) => server.panes[position].options = options,
+    }
+}
+
+/// The options with one of them set to what you typed.
+fn change_option(options: Options, name: OptionName, text: str) -> Options fails { OptionError } {
+    let changed = options
+    match name {
+        .AutomaticRename => changed.automatic_rename = .Some(parse_switch(text)?),
+        .HistoryLimit => changed.history_limit_lines = .Some(parse_history_limit(text)?),
+        .RemainOnExit => changed.remain_on_exit = .Some(parse_remain_on_exit(text)?),
+    }
+    changed
+}
+
+/// The options without one of them, so the place above counts again.
+fn forget_option(options: Options, name: OptionName) -> Options {
+    let changed = options
+    match name {
+        .AutomaticRename => changed.automatic_rename = .None,
+        .HistoryLimit => changed.history_limit_lines = .None,
+        .RemainOnExit => changed.remain_on_exit = .None,
+    }
+    changed
+}
+
+fn parse_option_name(text: str) -> OptionName fails { OptionError } {
+    match text {
+        "automatic-rename" => .AutomaticRename,
+        "history-limit" => .HistoryLimit,
+        "remain-on-exit" => .RemainOnExit,
+        _ => fail OptionError.NotKnown(text.clone()),
+    }
+}
+
+fn describe_option_name(name: OptionName) -> str {
+    match name {
+        .AutomaticRename => "automatic-rename",
+        .HistoryLimit => "history-limit",
+        .RemainOnExit => "remain-on-exit",
+    }
+}
+
+fn describe_option_value(options: Options, name: OptionName) -> Option<str> {
+    match name {
+        .AutomaticRename => .Some(if options.automatic_rename? { "on" } else { "off" }),
+        .HistoryLimit => .Some("${options.history_limit_lines?}"),
+        .RemainOnExit => .Some(describe_remain_on_exit(options.remain_on_exit?)),
+    }
+}
+
+fn describe_remain_on_exit(remain_on_exit: RemainOnExit) -> str {
+    match remain_on_exit {
+        .On => "on",
+        .Off => "off",
+        .Failed => "failed",
+    }
+}
+
+fn parse_switch(text: str) -> bool fails { OptionError } {
+    match std.text.lower(text) {
+        "on" | "yes" | "1" => true,
+        "off" | "no" | "0" => false,
+        _ => fail OptionError.ValueNotFlag(text.clone()),
+    }
+}
+
+fn parse_history_limit(text: str) -> u64 fails { OptionError } {
+    let lines = parse_number(text) ?? fail OptionError.ValueNotNumber(text.clone())
+    if lines > MAXIMUM_HISTORY_LIMIT_LINES { fail OptionError.ValueTooLarge(text.clone()) }
+    lines
+}
+
+fn parse_remain_on_exit(text: str) -> RemainOnExit fails { OptionError } {
+    match text {
+        "on" => .On,
+        "off" => .Off,
+        "failed" => .Failed,
+        _ => fail OptionError.ValueNotKnown(text.clone()),
+    }
+}

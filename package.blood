@@ -1,0 +1,11 @@
+Package {
+    name: "btmux"
+    version: "0.1.0"
+    entry: "btmux.main"
+    toolchain: "0.0.22"
+    ffi: Ffi { symbols: [] }
+    deps: [
+        Dep { name: "vt", source: .Blood }
+        Dep { name: "pty", source: .Blood, allow_ffi: true }
+    ]
+}

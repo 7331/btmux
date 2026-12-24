@@ -1,0 +1,88 @@
+namespace btmux
+
+/// Turns one send-keys word into what a terminal would send. A word that isn't a key is typed as text, like in tmux.
+fn encode_key_word(word: str, cursor_keys: CursorKeys) -> str {
+    let modifiers = KeyModifiers { shift: false, alt: false, control: false }
+    let name = word.clone()
+    if name.len() == 2 && name.starts_with("^") {
+        modifiers.control = true
+        name = name[1..name.len()].clone()
+    }
+    while name.len() > 2 && name.byte(1) == '-' {
+        match name.byte(0) {
+            'C' | 'c' => modifiers.control = true,
+            'M' | 'm' => modifiers.alt = true,
+            'S' | 's' => modifiers.shift = true,
+            _ => return word.clone(),
+        }
+        name = name[2..name.len()].clone()
+    }
+    encode_plain_key(name, modifiers) ?? encode_special_key(name, modifiers, cursor_keys) ?? word.clone()
+}
+
+fn encode_plain_key(name: str, modifiers: KeyModifiers) -> Option<str> {
+    let lower_name = std.text.lower(name)
+    let plain = match lower_name {
+        "enter" => "\r",
+        "escape" => "\u{1b}",
+        "space" => " ",
+        "tab" => "\t",
+        "bspace" => "\u{7f}",
+        "btab" => "\u{1b}[Z",
+        "kpenter" => "\n",
+        _ => {
+            // On the number pad, KP7 is 7 and KP+ is +.
+            let number_pad_key = std.text.strip_prefix(lower_name, "kp") ?? ""
+            if number_pad_key.len() == 1 && NUMBER_PAD_KEYS.contains(number_pad_key) { number_pad_key }
+            else if std.text.char_count(name) == 1 { name.clone() }
+            else { return .None }
+        },
+    }
+    let sent = if modifiers.control { press_control(plain) } else { plain }
+    .Some(if modifiers.alt { "\u{1b}$sent" } else { sent })
+}
+
+/// A key that Ctrl doesn't change is sent as it is.
+fn press_control(key: str) -> str {
+    if key.len() != 1 { return key.clone() }
+    let character = key.byte(0)
+    let code: u32 = match character {
+        ' ' | '@' | '2' => 0,
+        '?' | '8' => 0x7f,
+        '/' | '7' => 0x1f,
+        '3' => 0x1b,
+        '4' => 0x1c,
+        '5' => 0x1d,
+        '6' => 0x1e,
+        '\r' | '\t' | 0x1b | 0x7f => character.to_u32(),
+        letter if (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= '_') => (letter & 0x1f).to_u32(),
+        _ => return key.clone(),
+    }
+    let sent = ""
+    sent.push_char(std.text.Char(code))
+    sent
+}
+
+/// Arrows and F1 to F4 change shape when the program asked for application keys, or when you hold Shift, Alt or Ctrl.
+fn encode_special_key(name: str, modifiers: KeyModifiers, cursor_keys: CursorKeys) -> Option<str> {
+    let lower_name = std.text.lower(name)
+    let code = list_key_codes().find({ code => code.names.any({ known => std.text.lower(known) == lower_name }) })?
+    let modifier_number = encode_modifiers(modifiers)
+    if modifier_number > 1 {
+        let start = if code.start.is_empty() { "1" } else { code.start.clone() }
+        return .Some("\u{1b}[$start;$modifier_number${code.end}")
+    }
+    let is_function_key = code.start.is_empty() && code.names[0].starts_with("F")
+    let is_arrow = code.start.is_empty() && !is_function_key
+    if is_function_key || (is_arrow && cursor_keys == .Application) { return .Some("\u{1b}O${code.end}") }
+    .Some("\u{1b}[${code.start}${code.end}")
+}
+
+/// Terminals write held keys as one number: 1, plus 1 for Shift, 2 for Alt and 4 for Ctrl.
+fn encode_modifiers(modifiers: KeyModifiers) -> u64 {
+    let number: u64 = 1
+    if modifiers.shift { number += 1 }
+    if modifiers.alt { number += 2 }
+    if modifiers.control { number += 4 }
+    number
+}

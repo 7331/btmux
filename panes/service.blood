@@ -1,0 +1,161 @@
+namespace btmux
+
+/// Makes a pane and starts its program.
+fn create_pane(mut server: Server, body: PaneCreateBody) -> PaneID
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { PaneError } {
+    let pane_id = PaneID { number: server.next_pane_number }
+    let size = body.size
+    let history_limit_lines = body.history_limit_lines
+    let scrollback: vt.Scrollback = if history_limit_lines == 0 { .Disabled } else { .Lines(history_limit_lines) }
+    let start = ProgramStart { pane_id, session_id: body.session_id, size }
+    let process_number = start_program(mut server, start, body.program)?
+    server.panes.push(Pane {
+        id: pane_id,
+        program: body.program.clone(),
+        process_number,
+        terminal_path: fetch_terminal_path(process_number),
+        screen: vt.Terminal.with_config(vt.Config { size, scrollback }),
+        history_limit_lines,
+        waiting_input: std.bytes.Bytes.new(),
+        state: .Running,
+        has_printed: false,
+        options: NO_OPTIONS,
+    })
+    server.next_pane_number += 1
+    pane_id
+}
+
+fn find_pane_position(server: Server, pane_id: PaneID) -> Option<u64> {
+    server.panes.find_index { pane => pane.id == pane_id }
+}
+
+/// Reads what a program printed onto its screen, and passes back what the screen answers, such as where the cursor
+/// is. Says whether there was anything to read.
+fn read_pane(mut server: Server, pane_position: u64) -> bool needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let pane_id = server.panes[pane_position].id
+    let .Some(program_position) = find_program_position(server, pane_id) else { return false }
+    let printed = std.bytes.Bytes.new()
+    let count = server.programs[program_position].terminal.read_some(mut printed) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    if count == 0 { return false }
+    feed_screen(mut server.panes[pane_position].screen, printed.view_of())
+    server.panes[pane_position].has_printed = true
+    let events: Vec<vt.Event> = []
+    server.panes[pane_position].screen.drain_events(mut events)
+    for event in events {
+        match event {
+            .Reply(answer) => {
+                let text = std.text.from_utf8_slice(answer.view_of()) ?? ""
+                server.panes[pane_position].waiting_input.push_str(translate_answer(text) ?? "")
+            },
+            .Bell => mark_bell(mut server, pane_position),
+            _ => {},
+        }
+    }
+    true
+}
+
+fn mark_bell(mut server: Server, pane_position: u64) {
+    let .Some(target) = find_pane_target(server, pane_position) else { return }
+    server.windows[target.window_position].has_bell = true
+}
+
+/// Types into a pane. What the program doesn't read yet waits here, so nobody else has to.
+fn type_into_pane(mut server: Server, pane_position: u64, typed: [u8])
+    needs { std.os.Libc, pty.PtySys } fails { PaneError } {
+    if server.panes[pane_position].state is .Dead(_) { return }
+    let waiting_bytes = server.panes[pane_position].waiting_input.len()
+    if waiting_bytes + typed.len() > MAXIMUM_WAITING_INPUT_BYTES { fail PaneError.InputFull }
+    server.panes[pane_position].waiting_input.push_bytes(typed)
+    send_waiting_input(mut server, pane_position)
+}
+
+fn send_waiting_input(mut server: Server, pane_position: u64) needs { std.os.Libc, pty.PtySys } {
+    let pane_id = server.panes[pane_position].id
+    let .Some(program_position) = find_program_position(server, pane_id) else { return }
+    let sent_bytes: u64 = 0
+    while sent_bytes < server.panes[pane_position].waiting_input.len() {
+        let unsent = server.panes[pane_position].waiting_input.view_of()[sent_bytes..]
+        let count = server.programs[program_position].terminal.write_some(unsent) catch {
+            std.sys.IoError { .. } => break,
+        }
+        if count == 0 { break }
+        sent_bytes += count
+    }
+    let rest = std.bytes.Bytes.new()
+    rest.push_bytes(server.panes[pane_position].waiting_input.view_of()[sent_bytes..])
+    server.panes[pane_position].waiting_input = rest
+}
+
+/// Finds the programs that ended. Their last output is read first, then the pane closes or stays as a dead one.
+fn collect_exited_panes(mut server: Server) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let exits: Vec<(PaneID, pty.ExitStatus)> = []
+    for position in 0..server.programs.len_linear() {
+        let .Some(status) = server.programs[position].terminal.try_wait() else { continue }
+        exits.push((server.programs[position].pane_id, status))
+    }
+    for (pane_id, status) in exits {
+        let .Some(pane_position) = find_pane_position(server, pane_id) else { continue }
+        for _ in 0..MAXIMUM_LAST_READS { if !read_pane(mut server, pane_position) { break } }
+        release_pane_program(mut server, pane_id)
+        let .Some(target) = find_pane_target(server, pane_position) else { continue }
+        if keeps_dead_pane(fetch_remain_on_exit(server, target), status) {
+            mark_dead(mut server, target, PaneExit { status, died_at_seconds: fetch_now_seconds() })
+        } else {
+            close_window(mut server, server.windows[target.window_position].id)
+            stop_when_empty(mut server)
+        }
+    }
+}
+
+fn keeps_dead_pane(remain_on_exit: RemainOnExit, status: pty.ExitStatus) -> bool {
+    match remain_on_exit {
+        .On => true,
+        .Off => false,
+        .Failed => !status.is_success(),
+    }
+}
+
+/// tmux scrolls a dead screen up one line and writes how the program ended at the bottom.
+fn mark_dead(mut server: Server, target: Target, exit: PaneExit) needs { std.sys.Host } {
+    server.panes[target.pane_position].state = .Dead(exit)
+    server.panes[target.pane_position].waiting_input.clear()
+    let line = expand_format(server, .Some(target), DEAD_PANE_FORMAT) ?? ""
+    let size = server.panes[target.pane_position].screen.size()
+    let shown = line[0..line.floor_char_boundary(std.num.min(line.len(), size.cols))].clone()
+    server.panes[target.pane_position].screen.feed_str("$PLAIN_TEXT_CODES\u{1b}[${size.rows};1H\n$shown\r")
+}
+
+/// Starts a pane's program again, or another one, on an empty screen. A running program only makes way when you
+/// ask with -k.
+fn respawn_pane(mut server: Server, target: Target, body: ProgramBody, mode: RespawnMode)
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { PaneError } {
+    let pane_id = server.panes[target.pane_position].id
+    let session_id = server.sessions[target.session_position].id
+    let running_position = find_program_position(server, pane_id)
+    if running_position.is_some() && mode == .OnlyWhenDead {
+        fail PaneError.StillActive(describe_pane_address(server, target))
+    }
+    let size = server.panes[target.pane_position].screen.size()
+    // The new program starts first, so when it can't start you still have the old one.
+    let process_number = start_program(mut server, ProgramStart { pane_id, session_id, size }, body)?
+    if running_position is .Some(position) { release_program(mut server, position) }
+    server.panes[target.pane_position].process_number = process_number
+    server.panes[target.pane_position].terminal_path = fetch_terminal_path(process_number)
+    server.panes[target.pane_position].program = body.clone()
+    server.panes[target.pane_position].state = .Running
+    server.panes[target.pane_position].waiting_input.clear()
+    server.panes[target.pane_position].screen.feed_str(NEW_SCREEN_CODES)
+}
+
+fn describe_pane_address(server: Server, target: Target) -> str {
+    let session = server.sessions[target.session_position]
+    let window = server.windows[target.window_position]
+    "${session.name}:${window.index}.0"
+}
+
+fn close_pane(mut server: Server, pane_id: PaneID) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    release_pane_program(mut server, pane_id)
+    server.panes.retain { pane => pane.id != pane_id }
+}

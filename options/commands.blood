@@ -1,0 +1,57 @@
+namespace btmux
+
+fn run_set_option(mut server: Server, command: Command) -> str fails { TargetError, OptionError } {
+    let name = parse_option_name(command.words[0]) catch {
+        option_error => if command.has_flag('q') { return "" } else { fail option_error },
+    }
+    let scope = find_option_scope(server, command, name)?
+    let options = fetch_options(server, scope)
+    let changed = if command.has_flag('u') { forget_option(options, name) } else {
+        change_option(options, name, command.words.get_cloned(1) ?? fail OptionError.ValueMissing)?
+    }
+    save_options(mut server, scope, changed)
+    ""
+}
+
+/// Prints what is set in the place you ask about. Something only set higher up prints nothing, as in tmux.
+fn run_show_options(server: Server, command: Command) -> str fails { TargetError, OptionError } {
+    if command.words.get_cloned(0) is .Some(name_text) {
+        let name = parse_option_name(name_text) catch {
+            option_error => if command.has_flag('q') { return "" } else { fail option_error },
+        }
+        return show_option(server, command, name)?
+    }
+    let shown = ""
+    for name in list_shown_options(command) { shown.push(show_option(server, command, name)?) }
+    shown
+}
+
+fn show_option(server: Server, command: Command, name: OptionName) -> str fails { TargetError } {
+    let options = fetch_options(server, find_option_scope(server, command, name)?)
+    let .Some(value) = describe_option_value(options, name) else { return "" }
+    if command.has_flag('v') { "$value\n" } else { "${describe_option_name(name)} $value\n" }
+}
+
+/// Without a name, -p lists the pane's options, -w the window's, and neither the session's.
+fn list_shown_options(command: Command) -> Vec<OptionName> {
+    if command.has_flag('p') { return [.RemainOnExit] }
+    if command.has_flag('w') || command.name == "show-window-options" { return [.AutomaticRename, .RemainOnExit] }
+    [.HistoryLimit]
+}
+
+/// The option decides where it is kept. `history-limit` belongs to a session, the other two to a window, and -p
+/// asks for the pane.
+fn find_option_scope(server: Server, command: Command, name: OptionName) -> OptionScope fails { TargetError } {
+    if command.has_flag('g') { return .Global }
+    let is_for_pane = name == .RemainOnExit && command.has_flag('p')
+    let target = find_target(server, command, .Pane) catch {
+        _ => {
+            let text = command.find_value('t') ?? fail TargetError.NothingRunning
+            if name == .HistoryLimit { fail TargetError.NoSuchSession(text) }
+            if is_for_pane { fail TargetError.NoSuchPane(text) }
+            fail TargetError.NoSuchWindow(text)
+        },
+    }
+    if name == .HistoryLimit { return .Session(target.session_position) }
+    if is_for_pane { .Pane(target.pane_position) } else { .Window(target.window_position) }
+}

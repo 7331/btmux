@@ -1,0 +1,33 @@
+namespace btmux
+
+/// What one btmux call sends the server.
+@derive(std.Json)
+struct CommandBody {
+    version: str,
+    arguments: Vec<str>,
+    working_folder: str,
+    calling_pane: Option<str>,
+}
+
+/// What the call prints. Every mistake has a message, so without one the call went well.
+@derive(std.Json)
+struct CommandResponse { output: str, error: str }
+
+/// The flags in front of the command: which server to talk to.
+struct ClientOptions { socket_path: str, arguments: Vec<str> }
+
+/// What stops a call before the server has it.
+enum ClientError {
+    Usage,
+    UserNotKnown,
+    NotFolder(str),
+    UnsafeFolder(str),
+    FolderNotCreated(str),
+    NoServer(str),
+    NotConnected { socket_path: str, error_code: i32 },
+    ServerNotStarted(str),
+    ConnectionLost,
+    ConfigurationFile(str),
+}
+
+enum ClientFlags { ShowVersion, Run(ClientOptions) }

@@ -1,0 +1,47 @@
+namespace btmux
+
+@derive(Copy, Eq)
+enum CommandKind {
+    CapturePane, DisplayMessage, HasSession, KillServer, KillSession, ListPanes, ListSessions, ListWindows,
+    NewSession, NewWindow, RespawnPane, SendKeys, SetOption, ShowOptions,
+}
+
+/// What a command takes. In `tmux_flags` a : follows each flag that needs a value. `supported_flags` are the ones
+/// btmux has.
+struct CommandSpecification {
+    name: str,
+    kind: CommandKind,
+    tmux_flags: str,
+    supported_flags: str,
+    minimum_words: u64,
+    maximum_words: Option<u64>,
+}
+
+/// One command as you typed it, split into its flags and the words after them.
+struct Command { name: str, kind: CommandKind, flags: Vec<CommandFlag>, words: Vec<str>, caller: Caller }
+
+struct CommandFlag { letter: u8, value: str }
+
+/// Who is asking: the folder and the pane the call came from.
+struct Caller { working_folder: str, pane_id: Option<PaneID> }
+
+enum CommandError {
+    NotKnown(str),
+    Ambiguous { name: str, choices: Vec<str> },
+    NotHereYet(str),
+    FlagNotKnown { command: str, letter: str },
+    FlagNotHereYet { command: str, letter: str },
+    FlagNeedsValue { command: str, letter: str },
+    TooFewWords { command: str, minimum_words: u64 },
+    TooManyWords { command: str, maximum_words: u64 },
+    TwoFormats,
+    SizeNotValid { side: SizeSide, problem: SizeProblem },
+    AttachNotHereYet,
+    PasteBufferNotHereYet,
+}
+
+@derive(Copy)
+enum SizeSide { Width, Height }
+
+@derive(Copy)
+enum SizeProblem { NotNumber, TooSmall, TooLarge }

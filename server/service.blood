@@ -1,0 +1,113 @@
+namespace btmux
+
+/// Holds every session until the last one ends. One loop serves the clients and the panes, and
+/// nothing in it waits for a single client or program, so a stuck one can't hold up the others.
+fn run_server(socket_path: str)
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Process.ignore_sigpipe()
+    let server = serve_until_empty(socket_path)?
+    close_all_programs(move server)
+}
+
+/// Answers clients until the last session is gone. The socket closes right then, so a new server can start
+/// while this one still waits for its programs to end.
+fn serve_until_empty(socket_path: str) -> Server
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { std.sys.IoError, std.os.Errno } {
+    let listener = std.os.unix_listen_with_mode(socket_path, CONNECTION_BACKLOG, SOCKET_MODE)?
+    defer std.os.close_quiet(move listener)
+    std.os.set_nonblocking(listener)?
+    let poller = std.sys.Poll.open()?
+    defer { std.sys.Poll.close(mut poller) ?? () }
+    let listener_token = encode_source(.Listener)
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), listener_token, std.sys.Interest.of(.Readable))?
+    let server = open_server(socket_path)
+    let clients: Vec<Client> = Vec.new_linear()
+    let events: Vec<std.sys.PollEvent> = []
+    // On the way out it only waits for clients that still have an answer coming.
+    while !server.is_stopping || clients.any({ client => client.state == .Listening }) {
+        let _ = std.sys.Poll.wait(mut poller, mut events, .Some(EXIT_CHECK_NANOSECONDS)) catch {
+            std.sys.IoError { .. } => break,
+        }
+        for event in events {
+            match decode_token(event.token) {
+                .Listener => if !server.is_stopping { accept_client(listener, mut poller, mut server, mut clients) },
+                .Client(number) => {
+                    let position = clients.find_index({ client => client.number == number }) ?? continue
+                    serve_client(mut poller, mut server, mut clients[position], event)
+                },
+                .Pane(number) => serve_pane(mut server, PaneID { number }, event),
+            }
+        }
+        collect_exited_panes(mut server)
+        rename_windows(mut server)
+        finish_closing_programs(mut poller, mut server)
+        watch_panes(mut poller, mut server)
+        close_finished_clients(mut poller, mut clients)
+    }
+    clients.drain_with { move client => close_client(move client) }
+    server
+}
+
+fn open_server(socket_path: str) -> Server needs { std.sys.Process } {
+    Server {
+        socket_path: socket_path.clone(),
+        process_number: std.sys.Process.pid(),
+        sessions: [],
+        windows: [],
+        panes: [],
+        programs: Vec.new_linear(),
+        closing_programs: Vec.new_linear(),
+        next_session_number: 0,
+        next_window_number: 0,
+        next_pane_number: 0,
+        next_client_number: 0,
+        is_stopping: false,
+        global_options: NO_OPTIONS,
+    }
+}
+
+fn serve_pane(mut server: Server, pane_id: PaneID, event: std.sys.PollEvent)
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let .Some(pane_position) = find_pane_position(server, pane_id) else { return }
+    if event.writable { send_waiting_input(mut server, pane_position) }
+    if event.readable { let _ = read_pane(mut server, pane_position) }
+}
+
+/// Asks to hear from every pane that prints, and from a pane with waiting input once its program reads again.
+fn watch_panes(mut poller: std.sys.Poller, mut server: Server) needs { std.sys.Poll } {
+    for position in 0..server.programs.len_linear() {
+        let pane_position = find_pane_position(server, server.programs[position].pane_id) ?? continue
+        let has_waiting_input = !server.panes[pane_position].waiting_input.is_empty()
+        let watch: PaneWatch = if server.programs[position].terminal.is_eof() { .Nothing }
+            else if has_waiting_input { .ReadingAndWriting }
+            else { .Reading }
+        watch_program(mut poller, mut server.programs[position], watch)
+    }
+}
+
+fn watch_program(mut poller: std.sys.Poller, mut program: PaneProgram, watch: PaneWatch) needs { std.sys.Poll } {
+    if program.watch == watch { return }
+    let .Some(descriptor) = program.terminal.wait_handle().as_raw_fd() else { return }
+    let token = encode_source(.Pane(program.pane_id.number))
+    let readable = std.sys.Interest.of(.Readable)
+    let interest = if watch == .ReadingAndWriting { readable.with(.Writable) } else { readable }
+    let changed = if watch == .Nothing { try std.sys.Poll.deregister(mut poller, descriptor) }
+        else if program.watch == .Nothing { try std.sys.Poll.register(mut poller, descriptor, token, interest) }
+        else { try std.sys.Poll.modify(mut poller, descriptor, token, interest) }
+    // When it didn't work, the loop tries again on its next round.
+    if changed.is_ok() { program.watch = watch }
+}
+
+/// Every descriptor we listen to carries one number. 0 is the socket, odd numbers are clients, even ones panes.
+fn encode_source(source: Source) -> std.sys.Token {
+    match source {
+        .Listener => std.sys.Token { raw: 0 },
+        .Client(number) => std.sys.Token { raw: number * 2 + 1 },
+        .Pane(number) => std.sys.Token { raw: number * 2 + 2 },
+    }
+}
+
+fn decode_token(token: std.sys.Token) -> Source {
+    if token.raw == 0 { return .Listener }
+    if token.raw % 2 == 1 { .Client(token.raw / 2) } else { .Pane(token.raw / 2 - 1) }
+}

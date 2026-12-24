@@ -1,0 +1,52 @@
+namespace btmux
+
+/// tmux writes these as $0, @4 and %5. They count up for as long as the server runs and none is used twice.
+@derive(Copy, Eq)
+struct SessionID { number: u64 }
+
+struct Session {
+    id: SessionID,
+    name: str,
+    created_at_seconds: i64,
+    current_window_id: WindowID,
+    earlier_window_ids: Vec<WindowID>,
+    size: vt.GridSize,
+    options: Options,
+}
+
+struct SessionCreateBody {
+    session_name: Option<str>,
+    window_name: Option<str>,
+    size: vt.GridSize,
+    program: ProgramBody,
+}
+
+enum SessionError { NameTaken(str), NameEmpty }
+
+/// Where a -t target points, as positions in the server's lists.
+@derive(Copy)
+struct Target { session_position: u64, window_position: u64, pane_position: u64 }
+
+/// What a bare word after -t names: `list-windows -t api` means a session, `send-keys -t api` a pane.
+@derive(Copy, Eq)
+enum TargetKind { Session, Window, Pane }
+
+/// The ways to write a target: `api:web.0`, `:web`, `web.0`, `.0` and a word on its own.
+enum TargetText {
+    Current,
+    InSession { session: str, window: Option<str>, pane: Option<str> },
+    WindowHere { window: str, pane: Option<str> },
+    WindowAnywhere { window: str, pane: Option<str> },
+    PaneHere(str),
+    PaneAnywhere(str),
+}
+
+enum TargetError {
+    SessionNotFound(str),
+    WindowNotFound(str),
+    PaneNotFound(str),
+    NoSuchSession(str),
+    NoSuchWindow(str),
+    NoSuchPane(str),
+    NothingRunning,
+}

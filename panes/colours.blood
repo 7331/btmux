@@ -1,0 +1,58 @@
+namespace btmux
+
+/// Writes the escape codes that lead from one style to the next, in the order tmux writes them.
+fn push_style_change(mut text: str, before: vt.Style, after: vt.Style) {
+    if before == after { return }
+    let codes_before = list_attribute_codes(before)
+    let codes_after = list_attribute_codes(after)
+    // Only a reset turns an attribute off, and it takes the colours with it.
+    let needs_reset = codes_before.any({ code => !codes_after.contains(code) })
+    let start = if needs_reset { vt.Style {} } else { before }
+    let kept_codes = list_attribute_codes(start)
+    let codes: Vec<str> = if needs_reset { ["0"] } else { [] }
+    for code in codes_after { if !kept_codes.contains(code) { codes.push(code.clone()) } }
+    push_codes(mut text, codes)
+    if start.fg != after.fg { push_codes(mut text, [build_colour_code(after.fg, TEXT_COLOUR_CODES)]) }
+    if start.bg != after.bg { push_codes(mut text, [build_colour_code(after.bg, BACKGROUND_COLOUR_CODES)]) }
+}
+
+fn push_codes(mut text: str, codes: Vec<str>) {
+    if codes.is_empty() { return }
+    text.push("\u{1b}[")
+    text.push(std.text.join(codes, ";"))
+    text.push("m")
+}
+
+fn list_attribute_codes(style: vt.Style) -> Vec<str> {
+    let codes: Vec<str> = []
+    if (style.attrs & vt.ATTR_BOLD) != 0 { codes.push("1") }
+    if (style.attrs & vt.ATTR_DIM) != 0 { codes.push("2") }
+    if (style.attrs & vt.ATTR_ITALIC) != 0 { codes.push("3") }
+    if style.underline == .Single { codes.push("4") }
+    if (style.attrs & vt.ATTR_BLINK) != 0 { codes.push("5") }
+    if (style.attrs & vt.ATTR_REVERSE) != 0 { codes.push("7") }
+    if (style.attrs & vt.ATTR_HIDDEN) != 0 { codes.push("8") }
+    if (style.attrs & vt.ATTR_STRIKE) != 0 { codes.push("9") }
+    match style.underline {
+        .Double => codes.push("4:2"),
+        .Curly => codes.push("4:3"),
+        .Dotted => codes.push("4:4"),
+        .Dashed => codes.push("4:5"),
+        _ => {},
+    }
+    // tmux 3.5a writes 53 like this, and a script may compare the two.
+    if (style.attrs & vt.ATTR_OVERLINE) != 0 { codes.push("5:3") }
+    codes
+}
+
+/// The first 16 colours have short codes of their own. The rest is written out.
+fn build_colour_code(colour: vt.PackedColor, codes: ColourCodes) -> str {
+    let is_short = (colour.raw() >> 24) == vt.COLOR_TAG_ANSI
+    match colour.to_color() {
+        .Default => "${codes.default_colour}",
+        .Rgb { r, g, b } => "${codes.long_colour};2;$r;$g;$b",
+        .Indexed(number) if !is_short => "${codes.long_colour};5;$number",
+        .Indexed(number) if number < 8 => "${codes.first_colour + number.to_u64()}",
+        .Indexed(number) => "${codes.first_bright_colour + number.to_u64() - 8}",
+    }
+}

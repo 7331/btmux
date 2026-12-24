@@ -1,0 +1,126 @@
+namespace btmux
+
+/// Starts a pane's program in a terminal of its own. It runs through your shell, so pipes and && work as they do
+/// in tmux.
+fn start_program(mut server: Server, start: ProgramStart, body: ProgramBody) -> u32
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { PaneError } {
+    let shell = fetch_shell()
+    let words: Vec<str> = match body.words.len() {
+        0 => [shell, "-l"],
+        1 => [shell, "-c", body.words[0].clone()],
+        _ => body.words.clone(),
+    }
+    let folder = find_working_folder(body.working_folder)
+    let options = pty.SpawnOptions {
+        cwd: folder.clone(),
+        env: .Clear(build_environment(server, start, folder)),
+        size: pty.WinSize.new(start.size.rows.to_u16(), start.size.cols.to_u16()),
+    }
+    let terminal = pty.Pty.spawn(words[0], words.view_of()[1..words.len()], options) catch {
+        _ => fail PaneError.NotStarted(words[0].clone()),
+    }
+    // One program that doesn't read must never make the server wait.
+    if !stop_blocking(terminal) {
+        let _ = terminal.kill_and_close()
+        fail PaneError.NotStarted(words[0].clone())
+    }
+    let process_number = terminal.process_id().raw()
+    server.programs.push_linear(PaneProgram { pane_id: start.pane_id, terminal: move terminal, watch: .Nothing })
+    process_number
+}
+
+fn stop_blocking(terminal: pty.Pty) -> bool needs { std.os.Libc } {
+    let .Some(descriptor) = terminal.wait_handle().as_raw_fd() else { return false }
+    (try std.os.fcntl_nonblocking(descriptor, true)).is_ok()
+}
+
+fn find_program_position(server: Server, pane_id: PaneID) -> Option<u64> {
+    server.programs.find_index { program => program.pane_id == pane_id }
+}
+
+fn fetch_shell() -> str needs { std.sys.Env } { std.sys.Env.var_non_empty(SHELL_VARIABLE) ?? FALLBACK_SHELL.clone() }
+
+/// The folder you asked for, or else your home, as tmux does when a folder is gone.
+fn find_working_folder(asked_folder: str) -> str needs { std.sys.Fs, std.sys.Env } {
+    if is_folder(asked_folder) { return asked_folder.clone() }
+    let home = std.sys.Env.var_non_empty(HOME_VARIABLE) ?? "/"
+    if is_folder(home) { home } else { "/" }
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    !path.is_empty() && (std.sys.Fs.exists("$path/.") ?? false)
+}
+
+fn build_environment(server: Server, start: ProgramStart, folder: str) -> Vec<(str, str)> needs { std.sys.Env } {
+    let session_number = start.session_id.number
+    let own_variables: Vec<(str, str)> = [
+        (SOCKET_VARIABLE.clone(), "${server.socket_path},${server.process_number},$session_number"),
+        (PANE_VARIABLE.clone(), "%${start.pane_id.number}"),
+        ("TERM", PANE_TERM.clone()),
+        ("TERM_PROGRAM", "tmux"),
+        ("TERM_PROGRAM_VERSION", TMUX_VERSION.clone()),
+        ("PWD", folder.clone()),
+    ]
+    let variables = std.sys.Env.vars().filter { inherited => {
+        // Without these two, a real tmux in here never mistakes our socket for its own.
+        let is_from_tmux = inherited.0 == "TMUX" || inherited.0 == "TMUX_PANE"
+        !is_from_tmux && !own_variables.any({ own => own.0 == inherited.0 })
+    } }
+    for variable in own_variables { variables.push(variable.clone()) }
+    variables
+}
+
+fn release_pane_program(mut server: Server, pane_id: PaneID) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    if find_program_position(server, pane_id) is .Some(position) { release_program(mut server, position) }
+}
+
+/// Tells a program its terminal is gone and lets go of it. Waiting for it to end happens later, so nobody is held up.
+fn release_program(mut server: Server, position: u64) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let program = server.programs.remove(position) catch { std.NotFound { .. } => return }
+    // A program that ended a moment ago can't be told, and doesn't have to be.
+    program.terminal.signal(.Hangup) ?? ()
+    server.closing_programs.push_linear(ClosingProgram {
+        program: move program,
+        closing_since_nanoseconds: std.sys.Clock.now(),
+    })
+}
+
+/// Closes the programs we let go of once they ended, or kills them when their time is up.
+fn finish_closing_programs(mut poller: std.sys.Poller, mut server: Server)
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let position: u64 = 0
+    while position < server.closing_programs.len_linear() {
+        watch_program(mut poller, mut server.closing_programs[position].program, .Nothing)
+        if is_still_closing(mut server.closing_programs[position]) {
+            position += 1
+            continue
+        }
+        let closing = server.closing_programs.remove(position) catch { std.NotFound { .. } => return }
+        let ClosingProgram { program, .. } = move closing
+        close_program(move program)
+    }
+}
+
+fn is_still_closing(mut closing: ClosingProgram) -> bool needs { std.sys.Clock, pty.PtySys } {
+    if closing.program.terminal.try_wait().is_some() { return false }
+    std.sys.Clock.now() - closing.closing_since_nanoseconds < CLOSING_TIME_NANOSECONDS
+}
+
+fn close_program(move program: PaneProgram) needs { std.os.Libc, pty.PtySys } {
+    let PaneProgram { terminal, .. } = move program
+    let _ = terminal.kill_and_close()
+}
+
+/// The server is going away. Every program is told at once, so together they take no longer than one.
+fn close_all_programs(move server: Server) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    while server.programs.len_linear() > 0 { release_program(mut server, 0) }
+    let Server { programs, closing_programs, .. } = move server
+    for closing in mut closing_programs {
+        while is_still_closing(mut closing) { std.sys.Clock.sleep(std.time.millis(CLOSING_PAUSE_MILLISECONDS)) }
+    }
+    programs.drain_with { move program => close_program(move program) }
+    closing_programs.drain_with { move closing => {
+        let ClosingProgram { program, .. } = move closing
+        close_program(move program)
+    } }
+}

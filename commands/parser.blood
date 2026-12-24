@@ -1,0 +1,132 @@
+namespace btmux
+
+/// Splits a call at its ; words. A word that ends in ; ends its command too, unless you wrote \;.
+fn split_commands(arguments: Vec<str>) -> Vec<Vec<str>> {
+    let commands: Vec<Vec<str>> = []
+    let words: Vec<str> = []
+    for argument in arguments {
+        if !argument.ends_with(";") {
+            words.push(argument.clone())
+            continue
+        }
+        let text = argument[0..argument.len() - 1].clone()
+        if text.ends_with("\\") {
+            words.push("${text[0..text.len() - 1]};")
+            continue
+        }
+        if !text.is_empty() { words.push(text) }
+        if !words.is_empty() { commands.push(std.mem.take(mut words)) }
+    }
+    if !words.is_empty() { commands.push(words) }
+    commands
+}
+
+fn parse_command(words: Vec<str>, caller: Caller) -> Command fails { CommandError } {
+    let specification = find_specification(find_command_name(words[0])?)?
+    let command = specification.name.clone()
+    let flags: Vec<CommandFlag> = []
+    let position: u64 = 1
+    while position < words.len() && words[position].starts_with("-") && words[position] != "-" {
+        let word = words[position].clone()
+        position += 1
+        if word == "--" { break }
+        let .Some(letter) = read_flag_word(specification, word, mut flags)? else { continue }
+        let value = words.get_cloned(position) ?? fail CommandError.FlagNeedsValue { command, letter }
+        position += 1
+        flags.push(CommandFlag { letter: letter.byte(0), value })
+    }
+    let rest = words.slice(position, words.len())
+    let minimum_words = specification.minimum_words
+    if rest.len() < minimum_words { fail CommandError.TooFewWords { command, minimum_words } }
+    if specification.maximum_words is .Some(maximum_words) && rest.len() > maximum_words {
+        fail CommandError.TooManyWords { command, maximum_words }
+    }
+    Command { name: command, kind: specification.kind, flags, words: rest, caller: caller.clone() }
+}
+
+/// Reads the flags in one word, such as -dP or -tapi. A last flag whose value is the next word is given back.
+fn read_flag_word(specification: CommandSpecification, word: str, mut flags: Vec<CommandFlag>) -> Option<str>
+    fails { CommandError } {
+    let position: u64 = 1
+    while position < word.len() {
+        let letter = read_character(word, position)
+        position += letter.len()
+        if !takes_value(specification, letter)? {
+            flags.push(CommandFlag { letter: letter.byte(0), value: "" })
+            continue
+        }
+        if position == word.len() { return .Some(letter) }
+        flags.push(CommandFlag { letter: letter.byte(0), value: word[position..word.len()].clone() })
+        return .None
+    }
+    .None
+}
+
+fn read_character(text: str, start: u64) -> str {
+    let end = start + 1
+    while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+    text[start..end].clone()
+}
+
+/// Whether tmux wants a value after this flag. A flag that tmux or btmux doesn't have ends the call.
+fn takes_value(specification: CommandSpecification, letter: str) -> bool fails { CommandError } {
+    let command = specification.name.clone()
+    if letter == ":" || !specification.tmux_flags.contains(letter) {
+        fail CommandError.FlagNotKnown { command, letter: letter.clone() }
+    }
+    if !specification.supported_flags.contains(letter) {
+        fail CommandError.FlagNotHereYet { command, letter: letter.clone() }
+    }
+    specification.tmux_flags.contains("$letter:")
+}
+
+/// The full name, tmux's short name, or any beginning that only one tmux command has.
+fn find_command_name(text: str) -> str fails { CommandError } {
+    let choices: Vec<str> = []
+    for entry in TMUX_COMMANDS.split("\n") {
+        let names = entry.split(" ")
+        if names.contains(text) { return names[0].clone() }
+        if names[0].starts_with(text) { choices.push(names[0].clone()) }
+    }
+    if choices.is_empty() { fail CommandError.NotKnown(text.clone()) }
+    if choices.len() > 1 { fail CommandError.Ambiguous { name: text.clone(), choices } }
+    choices[0].clone()
+}
+
+fn find_specification(name: str) -> CommandSpecification fails { CommandError } {
+    for specification in list_command_specifications() {
+        if specification.name == name { return specification.clone() }
+    }
+    fail CommandError.NotHereYet(name.clone())
+}
+
+/// Whether this call may start the server when there is none.
+fn starts_server(arguments: Vec<str>) -> bool {
+    if arguments.is_empty() { return true }
+    (try find_command_name(arguments[0])).ok() == .Some(DEFAULT_COMMAND)
+}
+
+fn Command.has_flag(command: Command, letter: u8) -> bool { command.flags.any({ flag => flag.letter == letter }) }
+
+/// What you wrote after a flag. When it's there twice, the last one counts, as in tmux.
+fn Command.find_value(command: Command, letter: u8) -> Option<str> {
+    let found: Option<str> = .None
+    for flag in command.flags { if flag.letter == letter { found = .Some(flag.value.clone()) } }
+    found
+}
+
+fn read_program(command: Command) -> ProgramBody {
+    ProgramBody { words: command.words.clone(), working_folder: read_working_folder(command) }
+}
+
+/// The folder after -c, seen from where you are, or else the one you're in.
+fn read_working_folder(command: Command) -> str {
+    let .Some(folder) = command.find_value('c') else { return command.caller.working_folder.clone() }
+    if folder.starts_with("/") { return folder }
+    std.path.normalize(std.path.join(command.caller.working_folder, folder))
+}
+
+/// The number after the $, @ or % of an ID.
+fn read_id_number(text: str) -> Option<u64> { parse_number(text[1..text.len()]) }
+
+fn parse_number(text: str) -> Option<u64> { (try std.num.parse_u64(text)).ok() }

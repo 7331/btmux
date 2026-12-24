@@ -1,0 +1,52 @@
+namespace btmux
+
+fn run_new_session(mut server: Server, command: Command) -> str
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { CommandError, SessionError, PaneError } {
+    if !command.has_flag('d') { fail CommandError.AttachNotHereYet }
+    let body = SessionCreateBody {
+        session_name: command.find_value('s'),
+        window_name: command.find_value('n'),
+        size: vt.GridSize {
+            cols: read_size(.Width, command.find_value('x'), DEFAULT_WIDTH_COLUMNS)?,
+            rows: read_size(.Height, command.find_value('y'), DEFAULT_HEIGHT_ROWS)?,
+        },
+        program: read_program(command),
+    }
+    create_session(mut server, body)?
+    ""
+}
+
+/// `-` asks for the size of your terminal, and without attaching that's the default.
+fn read_size(side: SizeSide, text: Option<str>, default_size: u64) -> u64 fails { CommandError } {
+    let size_text = text.clone() ?? "-"
+    if size_text == "-" { return default_size }
+    let size = parse_number(size_text) ?? fail CommandError.SizeNotValid { side, problem: .NotNumber }
+    if size == 0 { fail CommandError.SizeNotValid { side, problem: .TooSmall } }
+    if size > MAXIMUM_SIZE_CELLS { fail CommandError.SizeNotValid { side, problem: .TooLarge } }
+    size
+}
+
+fn run_has_session(server: Server, command: Command) -> str fails { TargetError } {
+    let _ = find_target(server, command, .Session)?
+    ""
+}
+
+fn run_list_sessions(server: Server, command: Command) -> str needs { std.sys.Host } fails { FormatError } {
+    let format = command.find_value('F') ?? SESSION_LIST_FORMAT.clone()
+    let targets: Vec<Option<Target>> = [
+        find_session_target(server, position) for position in fetch_session_positions_by_name(server)
+    ]
+    expand_lines(server, targets, format)?
+}
+
+fn run_kill_session(mut server: Server, command: Command) -> str
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { TargetError } {
+    let target = find_target(server, command, .Session)?
+    close_session(mut server, server.sessions[target.session_position].id)
+    ""
+}
+
+fn run_kill_server(mut server: Server) -> str {
+    server.is_stopping = true
+    ""
+}

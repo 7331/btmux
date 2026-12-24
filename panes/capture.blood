@@ -1,0 +1,92 @@
+namespace btmux
+
+/// The screen and history as text, one line per row, with the empty rows at the bottom like tmux.
+/// Lines the terminal wrapped stay apart unless you ask to join them.
+fn capture_pane(mut pane: Pane, body: PaneCaptureBody) -> str {
+    let history_lines = count_history(pane)
+    let last_line = history_lines + pane.screen.rows() - 1
+    let start_line = match body.start {
+        .NotSet => history_lines,
+        .Furthest => 0,
+        .Line(number) => std.num.min(count_from_top(number, history_lines), last_line),
+    }
+    let end_line = match body.end {
+        .NotSet | .Furthest => last_line,
+        .Line(number) => std.num.min(count_from_top(number, history_lines), last_line),
+    }
+    let captured = ""
+    let style = vt.Style {}
+    for line in std.num.min(start_line, end_line)..=std.num.max(start_line, end_line) {
+        let row = scroll_to_line(mut pane, history_lines, line)
+        let text = read_row(pane, row, body, mut style)
+        captured.push(text)
+        if body.wrapped_lines == .Apart || !pane.screen.row_wrapped(row) { captured.push("\n") }
+    }
+    pane.screen.scroll(.Bottom)
+    if captured.ends_with("\n") { captured } else { "$captured\n" }
+}
+
+/// The emulator drops old lines in blocks, so for a moment it holds more than the limit.
+fn count_history(pane: Pane) -> u64 { std.num.min(pane.screen.scrollback_len(), pane.history_limit_lines) }
+
+/// tmux counts from the top of the screen, and we count from the oldest line in the history.
+fn count_from_top(number: i64, history_lines: u64) -> u64 {
+    if number >= 0 { return history_lines + number.to_u64() }
+    let lines_back = (0 - number).to_u64()
+    if lines_back > history_lines { 0 } else { history_lines - lines_back }
+}
+
+/// Moves the screen's view so the line is on it, and says on which row.
+fn scroll_to_line(mut pane: Pane, history_lines: u64, line: u64) -> u64 {
+    let top_line = history_lines - pane.screen.viewport_offset()
+    if line >= top_line && line < top_line + pane.screen.rows() { return line - top_line }
+    let wanted_top = std.num.min(line, history_lines)
+    pane.screen.scroll(.Bottom)
+    pane.screen.scroll(.Delta((history_lines - wanted_top).to_i64()))
+    line - wanted_top
+}
+
+fn read_row(pane: Pane, row: u64, body: PaneCaptureBody, mut style: vt.Style) -> str {
+    let text = ""
+    let used_columns = count_used_columns(pane, row)
+    let room: u64 = 0
+    for column in 0..used_columns {
+        let cell = pane.screen.cell(row, column)
+        if cell.width() == .WideTail { continue }
+        if body.colours == .Kept {
+            let cell_style = pane.screen.style_at(row, column)
+            if column > 0 && cell_style != style { room = grow_room(room, column, pane.screen.cols()) }
+            push_style_change(mut text, style, cell_style)
+            style = cell_style
+        }
+        match cell.content() {
+            .Scalar(code) => {
+                text.push_char(std.text.Char.check(code) ?? std.text.Char(REPLACEMENT_CHARACTER))
+            },
+            .Grapheme(_) => text.push(pane.screen.grapheme_at(row, column)),
+            _ => text.push(" "),
+        }
+    }
+    if body.wrapped_lines == .Joined { return text }
+    if body.colours == .Kept && grow_room(room, used_columns, pane.screen.cols()) > used_columns {
+        push_style_change(mut text, style, vt.Style {})
+        style = vt.Style {}
+    }
+    let length = text.len()
+    while length > 0 && text.byte(length - 1) == ' ' { length -= 1 }
+    text[0..length].clone()
+}
+
+fn count_used_columns(pane: Pane, row: u64) -> u64 {
+    let used = pane.screen.cols()
+    while used > 0 && pane.screen.cell(row, used - 1).is_empty() { used -= 1 }
+    used
+}
+
+/// tmux makes room in a row by a quarter, a half, or all of its width, each time a piece of one style doesn't fit.
+/// Room that nothing was written in shows as plain cells, and those end the colours before them.
+fn grow_room(room: u64, used_columns: u64, columns: u64) -> u64 {
+    if used_columns <= room { return room }
+    if used_columns < columns / 4 { return columns / 4 }
+    if used_columns < columns / 2 { columns / 2 } else { columns }
+}

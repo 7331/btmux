@@ -1,0 +1,29 @@
+namespace btmux
+
+@derive(Copy, Eq)
+enum OptionName { AutomaticRename, HistoryLimit, RemainOnExit }
+
+/// What is set in one place. Anything left out comes from the place above it.
+@derive(Copy)
+struct Options {
+    automatic_rename: Option<bool>,
+    history_limit_lines: Option<u64>,
+    remain_on_exit: Option<RemainOnExit>,
+}
+
+/// Whether a pane stays when its program ends. `Failed` keeps it only when the program went wrong.
+@derive(Copy, Eq)
+enum RemainOnExit { On, Off, Failed }
+
+/// Where options are kept: for everybody, or at one session, window or pane, by its position in the server's lists.
+@derive(Copy)
+enum OptionScope { Global, Session(u64), Window(u64), Pane(u64) }
+
+enum OptionError {
+    NotKnown(str),
+    ValueNotKnown(str),
+    ValueNotFlag(str),
+    ValueNotNumber(str),
+    ValueTooLarge(str),
+    ValueMissing,
+}

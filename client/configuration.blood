@@ -1,0 +1,17 @@
+namespace btmux
+
+const SOCKET_FOLDER_PREFIX: str = "btmux-"
+const DEFAULT_SOCKET_NAME: str = "default"
+const TEMPORARY_FOLDER_VARIABLE: str = "TMUX_TMPDIR"
+const DEFAULT_TEMPORARY_FOLDER: str = "/tmp"
+const LOCK_FILE_SUFFIX: str = ".lock"
+const SOCKET_FOLDER_MODE: u32 = 0o700
+/// Any of these bits lets everybody into the socket folder. tmux allows your group, so we do too.
+const UNSAFE_MODE_BITS: u16 = 0o007
+const SERVER_ARGUMENT: str = "__server"
+const SERVER_START_ATTEMPTS: u64 = 400
+const SERVER_START_PAUSE_MILLISECONDS: i64 = 5
+const ANSWER_READ_BYTES: u64 = 65_536
+const CLIENT_USAGE: str = "usage: btmux [-V] [-L socket-name] [-S socket-path] [command [flags]]"
+/// The one configuration file you can name, because it says to read none.
+const NO_CONFIGURATION_FILE: str = "/dev/null"

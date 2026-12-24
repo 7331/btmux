@@ -1,0 +1,32 @@
+namespace btmux
+
+const FALLBACK_SHELL: str = "/bin/sh"
+const PANE_TERM: str = "tmux-256color"
+/// How much typed input may wait for a program that isn't reading.
+const MAXIMUM_WAITING_INPUT_BYTES: u64 = 1_048_576
+/// What we still read from a program that has ended, so its last lines aren't lost.
+const MAXIMUM_LAST_READS: u64 = 4_096
+/// How long a closed program gets to end by itself before we kill it.
+const CLOSING_TIME_NANOSECONDS: u64 = 2_000_000_000
+const CLOSING_PAUSE_MILLISECONDS: i64 = 10
+/// Where /proc/ID/stat holds the foreground process group, counted after the program's name.
+const FOREGROUND_GROUP_FIELD: u64 = 5
+/// What a terminal shows for a character that can't exist.
+const REPLACEMENT_CHARACTER: u32 = 0xFFFD
+const TEXT_COLOUR_CODES: ColourCodes = ColourCodes {
+    first_colour: 30, first_bright_colour: 90, long_colour: 38, default_colour: 39,
+}
+const BACKGROUND_COLOUR_CODES: ColourCodes = ColourCodes {
+    first_colour: 40, first_bright_colour: 100, long_colour: 48, default_colour: 49,
+}
+/// What tmux 3.5a says it is, to the two questions a program can ask.
+const DEVICE_ANSWER: str = "\u{1b}[?1;2;4c"
+const SECOND_DEVICE_ANSWER: str = "\u{1b}[>84;0;0c"
+/// Leaves the other screen, forgets modes, colours and margins, and clears everything.
+const NEW_SCREEN_CODES: str = "\u{1b}[?1049l\u{1b}[!p\u{1b}[m\u{1b}[r\u{1b}[H\u{1b}[J"
+const PLAIN_TEXT_CODES: str = "\u{1b}[m\u{1b}[r"
+/// How a program in a pane finds our server and its own pane, as TMUX and TMUX_PANE do in tmux.
+const SOCKET_VARIABLE: str = "BTMUX"
+const PANE_VARIABLE: str = "BTMUX_PANE"
+const SHELL_VARIABLE: str = "SHELL"
+const HOME_VARIABLE: str = "HOME"

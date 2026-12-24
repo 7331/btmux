@@ -1,0 +1,146 @@
+namespace btmux
+
+enum FormatError { ModifierNotKnown(str), TooDeep, TimeNotRead }
+
+/// Fills in a format such as `#{session_name}`. A name nobody knows becomes empty, as in tmux.
+fn expand_format(server: Server, target: Option<Target>, format: str) -> str
+    needs { std.sys.Host } fails { FormatError } {
+    expand_nested_format(server, target, format, 0)?
+}
+
+/// One line for each target, as the list commands print them.
+fn expand_lines(server: Server, targets: Vec<Option<Target>>, format: str) -> str
+    needs { std.sys.Host } fails { FormatError } {
+    let lines = ""
+    for target in targets {
+        lines.push(expand_format(server, target, format)?)
+        lines.push("\n")
+    }
+    lines
+}
+
+fn expand_nested_format(server: Server, target: Option<Target>, format: str, depth: u64) -> str
+    needs { std.sys.Host } fails { FormatError } {
+    if depth > MAXIMUM_FORMAT_DEPTH { fail FormatError.TooDeep }
+    let expanded = ""
+    let position: u64 = 0
+    while position < format.len() {
+        let next = find_byte(format, '#', position)
+        expanded.push(format[position..next])
+        if next + 1 >= format.len() {
+            expanded.push(format[next..format.len()])
+            break
+        }
+        let follower = format.byte(next + 1)
+        position = next + 2
+        if follower == '{' {
+            let .Some(end) = find_closing_brace(format, position) else { break }
+            expanded.push(expand_field(server, target, format[position..end], depth)?)
+            position = end + 1
+        } else if follower == '#' {
+            expanded.push("#")
+        } else if name_short_variable(follower) is .Some(name) {
+            expanded.push(find_variable(server, target, name) ?? "")
+        } else {
+            expanded.push("#")
+            position = next + 1
+        }
+    }
+    expanded
+}
+
+fn find_byte(text: str, wanted: u8, start: u64) -> u64 {
+    let position = start
+    while position < text.len() && text.byte(position) != wanted { position += 1 }
+    position
+}
+
+fn find_closing_brace(format: str, start: u64) -> Option<u64> {
+    let depth: u64 = 0
+    for position in start..format.len() {
+        let character = format.byte(position)
+        if character == '{' && position > 0 && format.byte(position - 1) == '#' { depth += 1 }
+        if character == '}' {
+            if depth == 0 { return .Some(position) }
+            depth -= 1
+        }
+    }
+    .None
+}
+
+/// Cuts at the commas that aren't inside another #{...}.
+fn split_choices(text: str) -> Vec<str> {
+    let choices: Vec<str> = []
+    let (start, depth): (u64, u64) = (0, 0)
+    for position in 0..text.len() {
+        let character = text.byte(position)
+        if character == '{' && position > 0 && text.byte(position - 1) == '#' { depth += 1 }
+        if character == '}' && depth > 0 { depth -= 1 }
+        if character == ',' && depth == 0 {
+            choices.push(text[start..position].clone())
+            start = position + 1
+        }
+    }
+    choices.push(text[start..text.len()].clone())
+    choices
+}
+
+fn expand_field(server: Server, target: Option<Target>, field: str, depth: u64) -> str
+    needs { std.sys.Host } fails { FormatError } {
+    if field.starts_with("?") { return expand_condition(server, target, field[1..field.len()], depth)? }
+    let .Some(colon) = (try field.find(":")).ok() else { return find_variable(server, target, field) ?? "" }
+    let modifier = field[0..colon].clone()
+    let rest = field[colon + 1..field.len()].clone()
+    match modifier {
+        "==" | "!=" | "&&" | "||" => {
+            let sides = split_choices(rest)
+            let left = expand_nested_format(server, target, sides[0], depth + 1)?
+            let right = expand_nested_format(server, target, sides.get_cloned(1) ?? "", depth + 1)?
+            show_flag(match modifier {
+                "==" => left == right,
+                "!=" => left != right,
+                "&&" => is_true(left) && is_true(right),
+                _ => is_true(left) || is_true(right),
+            })
+        },
+        "t" => describe_time(expand_field(server, target, rest, depth + 1)?)?,
+        "b" => find_last_path_part(expand_field(server, target, rest, depth + 1)?),
+        "d" => std.path.parent(expand_field(server, target, rest, depth + 1)?) ?? ".",
+        "l" => rest,
+        _ => fail FormatError.ModifierNotKnown(modifier),
+    }
+}
+
+fn expand_condition(server: Server, target: Option<Target>, field: str, depth: u64) -> str
+    needs { std.sys.Host } fails { FormatError } {
+    let choices = split_choices(field)
+    let condition = find_variable(server, target, choices[0])
+        ?? expand_nested_format(server, target, choices[0], depth + 1)?
+    // A name nobody knows expands to itself here, and counts as no.
+    let is_met = is_true(condition) && condition != choices[0]
+    let chosen = choices.get_cloned(if is_met { 1 } else { 2 }) ?? ""
+    expand_nested_format(server, target, chosen, depth + 1)?
+}
+
+fn is_true(text: str) -> bool { !text.is_empty() && text != "0" }
+
+/// `Thu Dec 24 14:16:26 2026`, in the server's time zone.
+fn describe_time(seconds_text: str) -> str needs { std.sys.Clock } fails { FormatError } {
+    // tmux shows nothing for something that isn't a time.
+    let seconds = std.num.parse_i64(seconds_text) catch { std.Malformed { .. } | std.Overflow { .. } => return "" }
+    write_date(DATE_FORMAT, std.time.Timestamp { ns: seconds * NANOSECONDS_PER_SECOND })?
+}
+
+/// Fills in the date codes, such as %H:%M.
+fn write_date(format: str, time: std.time.Timestamp) -> str needs { std.sys.Clock } fails { FormatError } {
+    if !format.contains("%") { return format.clone() }
+    let moment = std.time.local(time) catch { std.sys.IoError { .. } => fail FormatError.TimeNotRead }
+    std.time.format_civil(moment, format)
+}
+
+fn fetch_now_seconds() -> i64 needs { std.sys.Clock } { std.sys.Clock.wall().ns / NANOSECONDS_PER_SECOND }
+
+fn find_last_path_part(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}

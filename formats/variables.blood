@@ -1,0 +1,110 @@
+namespace btmux
+
+fn name_short_variable(letter: u8) -> Option<str> {
+    match letter {
+        'D' => .Some("pane_id"),
+        'F' => .Some("window_flags"),
+        'H' => .Some("host"),
+        'I' => .Some("window_index"),
+        'P' => .Some("pane_index"),
+        'S' => .Some("session_name"),
+        'T' => .Some("pane_title"),
+        'W' => .Some("window_name"),
+        _ => .None,
+    }
+}
+
+/// Reads one variable from the pane, window and session you point at. An option's name works as well.
+fn find_variable(server: Server, target: Option<Target>, name: str) -> Option<str> needs { std.sys.Host } {
+    match name {
+        "pid" => return .Some("${server.process_number}"),
+        "socket_path" => return .Some(server.socket_path.clone()),
+        "version" => return .Some(TMUX_VERSION.clone()),
+        "host" => return .Some(fetch_host_name()),
+        _ => {},
+    }
+    let found = target?
+    let value = find_session_variable(server, found, name)
+        ?? find_window_variable(server, found, name)
+        ?? find_pane_variable(server, found, name)
+        ?? find_option_variable(server, found, name)?
+    .Some(value)
+}
+
+fn find_session_variable(server: Server, target: Target, name: str) -> Option<str> {
+    let session = server.sessions[target.session_position]
+    match name {
+        "session_name" => .Some(session.name.clone()),
+        "session_id" => .Some("$$${session.id.number}"),
+        "session_windows" => .Some("${fetch_window_positions(server, session.id).len()}"),
+        "session_created" => .Some("${session.created_at_seconds}"),
+        "session_attached" => .Some("0"),
+        _ => .None,
+    }
+}
+
+fn find_window_variable(server: Server, target: Target, name: str) -> Option<str> {
+    let session = server.sessions[target.session_position]
+    let window = server.windows[target.window_position]
+    match name {
+        "window_name" => .Some(window.name.clone()),
+        "window_id" => .Some("@${window.id.number}"),
+        "window_index" => .Some("${window.index}"),
+        "window_active" => .Some(show_flag(session.current_window_id == window.id)),
+        "window_panes" => .Some("1"),
+        "window_width" => .Some("${session.size.cols}"),
+        "window_height" => .Some("${session.size.rows}"),
+        "window_flags" | "window_raw_flags" => .Some(describe_window_flags(server, target)),
+        "window_bell_flag" => .Some(show_flag(window.has_bell)),
+        "window_layout" | "window_visible_layout" => .Some(describe_layout(server, target)),
+        _ => .None,
+    }
+}
+
+fn find_pane_variable(server: Server, target: Target, name: str) -> Option<str> needs { std.sys.Host } {
+    let pane = server.panes[target.pane_position]
+    let exit: Option<PaneExit> = match pane.state { .Running => .None, .Dead(ended) => .Some(ended) }
+    match name {
+        "pane_id" => .Some("%${pane.id.number}"),
+        "pane_index" => .Some("0"),
+        "pane_active" => .Some("1"),
+        "pane_pid" => .Some("${pane.process_number}"),
+        "pane_tty" => .Some(pane.terminal_path.clone()),
+        "pane_width" => .Some("${pane.screen.cols()}"),
+        "pane_height" => .Some("${pane.screen.rows()}"),
+        "pane_title" => .Some(if pane.screen.title().is_empty() { fetch_host_name() } else { pane.screen.title() }),
+        "pane_in_mode" | "pane_synchronized" | "synchronize-panes" => .Some("0"),
+        "pane_current_command" => .Some(fetch_current_command(pane)),
+        "pane_current_path" => .Some(fetch_current_folder(pane)),
+        "pane_start_command" => .Some(describe_start_command(pane.program.words)),
+        "pane_start_path" => .Some(pane.program.working_folder.clone()),
+        "pane_dead" => .Some(show_flag(exit.is_some())),
+        "pane_dead_status" => .Some(show_number(exit?.status.code())),
+        "pane_dead_signal" => .Some(show_number(exit?.status.signal())),
+        "pane_dead_time" => .Some("${exit?.died_at_seconds}"),
+        "history_size" => .Some("${count_history(pane)}"),
+        "history_limit" => .Some("${pane.history_limit_lines}"),
+        "history_bytes" => .Some("${pane.screen.allocated_cell_bytes()}"),
+        "alternate_on" => .Some(show_flag(pane.screen.is_alt_screen())),
+        "cursor_x" => .Some("${pane.screen.cursor().col}"),
+        "cursor_y" => .Some("${pane.screen.cursor().row}"),
+        _ => .None,
+    }
+}
+
+fn find_option_variable(server: Server, target: Target, name: str) -> Option<str> {
+    match (try parse_option_name(name)).ok()? {
+        .AutomaticRename => .Some(show_flag(fetch_automatic_rename(server, target))),
+        .HistoryLimit => {
+            let session_options = server.sessions[target.session_position].options
+            .Some("${fetch_history_limit(server, session_options)}")
+        },
+        .RemainOnExit => .Some(describe_remain_on_exit(fetch_remain_on_exit(server, target))),
+    }
+}
+
+fn show_flag(is_set: bool) -> str { if is_set { "1" } else { "0" } }
+
+fn show_number(number: Option<u32>) -> str { if number is .Some(value) { "$value" } else { "" } }
+
+fn fetch_host_name() -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(HOST_NAME_FILE) ?? "").trim() }

@@ -1,0 +1,11 @@
+namespace btmux
+
+/// The bytes a terminal sends for a key. The middle and the end stand apart, because Shift, Alt and Ctrl go in between.
+struct KeyCode { names: Vec<str>, start: str, end: str }
+
+@derive(Copy)
+struct KeyModifiers { shift: bool, alt: bool, control: bool }
+
+/// Arrows send other bytes once a program asks for application keys, as vim and less do.
+@derive(Copy, Eq)
+enum CursorKeys { Normal, Application }

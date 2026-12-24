@@ -1,0 +1,30 @@
+namespace btmux
+
+const NUMBER_PAD_KEYS: str = "0123456789/*-+."
+
+fn list_key_codes() -> Vec<KeyCode> {
+    [
+        KeyCode { names: ["Up"], start: "", end: "A" },
+        KeyCode { names: ["Down"], start: "", end: "B" },
+        KeyCode { names: ["Right"], start: "", end: "C" },
+        KeyCode { names: ["Left"], start: "", end: "D" },
+        KeyCode { names: ["Home"], start: "1", end: "~" },
+        KeyCode { names: ["IC", "Insert"], start: "2", end: "~" },
+        KeyCode { names: ["DC", "Delete"], start: "3", end: "~" },
+        KeyCode { names: ["End"], start: "4", end: "~" },
+        KeyCode { names: ["PPage", "PageUp", "PgUp"], start: "5", end: "~" },
+        KeyCode { names: ["NPage", "PageDown", "PgDn"], start: "6", end: "~" },
+        KeyCode { names: ["F1"], start: "", end: "P" },
+        KeyCode { names: ["F2"], start: "", end: "Q" },
+        KeyCode { names: ["F3"], start: "", end: "R" },
+        KeyCode { names: ["F4"], start: "", end: "S" },
+        KeyCode { names: ["F5"], start: "15", end: "~" },
+        KeyCode { names: ["F6"], start: "17", end: "~" },
+        KeyCode { names: ["F7"], start: "18", end: "~" },
+        KeyCode { names: ["F8"], start: "19", end: "~" },
+        KeyCode { names: ["F9"], start: "20", end: "~" },
+        KeyCode { names: ["F10"], start: "21", end: "~" },
+        KeyCode { names: ["F11"], start: "23", end: "~" },
+        KeyCode { names: ["F12"], start: "24", end: "~" },
+    ]
+}

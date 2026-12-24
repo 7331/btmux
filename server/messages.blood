@@ -1,0 +1,24 @@
+namespace btmux
+
+/// A message is its length in four bytes, then the text, so it can arrive in pieces.
+fn frame_message(message: str) -> std.bytes.Bytes {
+    let framed = std.bytes.Bytes.with_capacity(message.len() + MESSAGE_LENGTH_BYTES)
+    framed.push_u32_be(message.len().to_u32())
+    framed.push_str(message)
+    framed
+}
+
+/// Reads the message once all of it is here. Text that isn't UTF-8 isn't one of our messages.
+fn read_message(received: std.bytes.Bytes) -> Option<str> fails { std.Malformed } {
+    let .Some(length_bytes) = message_length_bytes(received) else { return .None }
+    if received.len() < MESSAGE_LENGTH_BYTES + length_bytes { return .None }
+    let message = received.view_of()[MESSAGE_LENGTH_BYTES..MESSAGE_LENGTH_BYTES + length_bytes]
+    .Some(std.text.from_utf8_slice(message)?)
+}
+
+fn message_length_bytes(received: std.bytes.Bytes) -> Option<u64> {
+    if received.len() < MESSAGE_LENGTH_BYTES { return .None }
+    let length_bytes: u64 = 0
+    for byte in received.view_of()[0..MESSAGE_LENGTH_BYTES] { length_bytes = length_bytes * 256 + byte.to_u64() }
+    .Some(length_bytes)
+}

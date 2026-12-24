@@ -1,0 +1,88 @@
+namespace btmux
+
+fn accept_client(listener: std.os.Fd, mut poller: std.sys.Poller, mut server: Server, mut clients: Vec<Client>)
+    needs { std.sys.Host, std.os.Libc } {
+    let socket = std.os.accept_nonblocking(listener) catch { std.os.Errno { .. } => return }
+    let number = server.next_client_number
+    server.next_client_number += 1
+    let token = encode_source(.Client(number))
+    let watched = try std.sys.Poll.register_fd(mut poller, socket.borrow(), token, std.sys.Interest.of(.Readable))
+    clients.push_linear(Client {
+        number,
+        socket: move socket,
+        received: std.bytes.Bytes.new(),
+        answer: std.bytes.Bytes.new(),
+        sent_bytes: 0,
+        state: if watched.is_ok() { .Asking } else { .Finished },
+    })
+}
+
+/// Reads a client's request as it comes in, and runs it once it's whole.
+fn serve_client(mut poller: std.sys.Poller, mut server: Server, mut client: Client, event: std.sys.PollEvent)
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    if event.writable && client.state == .Listening { send_answer(mut client) }
+    if !event.readable || client.state != .Asking { return }
+    let count = client.received.read_from_fd_upto(client.socket, READ_BYTES) catch {
+        std.os.Errno { code } => {
+            if code != std.os.EAGAIN { client.state = .Finished }
+            return
+        },
+    }
+    let is_too_long = (message_length_bytes(client.received) ?? 0) > MAXIMUM_MESSAGE_BYTES
+    if count == 0 || is_too_long {
+        client.state = .Finished
+        return
+    }
+    let waiting = read_message(client.received) catch {
+        std.Malformed { .. } => {
+            client.state = .Finished
+            return
+        },
+    }
+    let .Some(message) = waiting else { return }
+    collect_exited_panes(mut server)
+    client.answer = frame_message(std.json.encode(answer_message(mut server, message)))
+    client.state = .Listening
+    let token = encode_source(.Client(client.number))
+    std.sys.Poll.modify_fd(mut poller, client.socket.borrow(), token, std.sys.Interest.of(.Writable)) catch {
+        std.sys.IoError { .. } => client.state = .Finished,
+    }
+}
+
+fn answer_message(mut server: Server, message: str) -> CommandResponse
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let body = std.json.decode<CommandBody>(message) catch {
+        std.json.Bad { .. } => return CommandResponse { output: "", error: "btmux can't read this request\n" },
+    }
+    if body.version != BTMUX_VERSION {
+        let error = "protocol version mismatch (client ${body.version}, server $BTMUX_VERSION)\n"
+        return CommandResponse { output: "", error }
+    }
+    run_call(mut server, body)
+}
+
+/// Sends as much of the answer as fits. A client that reads slowly gets the rest later.
+fn send_answer(mut client: Client) needs { std.os.Libc } {
+    let rest = client.answer.view_of()[client.sent_bytes..client.answer.len()]
+    let count = std.os.send(client.socket, rest) catch {
+        std.os.Errno { code } => {
+            if code != std.os.EAGAIN { client.state = .Finished }
+            return
+        },
+    }
+    client.sent_bytes += count
+    if client.sent_bytes == client.answer.len() { client.state = .Finished }
+}
+
+fn close_finished_clients(mut poller: std.sys.Poller, mut clients: Vec<Client>) needs { std.sys.Poll, std.os.Libc } {
+    while clients.find_index({ client => client.state == .Finished }) is .Some(position) {
+        let client = clients.remove(position) catch { std.NotFound { .. } => return }
+        std.sys.Poll.deregister_fd(mut poller, client.socket.borrow()) ?? ()
+        close_client(move client)
+    }
+}
+
+fn close_client(move client: Client) needs { std.os.Libc } {
+    let Client { socket, .. } = move client
+    std.os.close_quiet(move socket)
+}

@@ -1,0 +1,48 @@
+namespace btmux
+
+// Where Blood's terminal and tmux's do something else, a pane does what tmux does.
+
+/// Puts what a program printed on its screen. Once a row is full, tmux's cursor stands behind its last character, so
+/// erasing the rest of the row erases nothing. Blood's terminal would take the last character, like a box's border.
+fn feed_screen(mut screen: vt.Terminal, printed: [u8]) {
+    let (start, position): (u64, u64) = (0, 0)
+    while position < printed.len() {
+        let end = find_erase_end(printed, position)
+        if end == position {
+            position += 1
+            continue
+        }
+        screen.feed(printed[start..position])
+        start = if screen.cursor().pending_wrap { end } else { position }
+        position = end
+    }
+    screen.feed(printed[start..printed.len()])
+}
+
+/// Where the code at this position ends, if it erases from the cursor on: K and J without a number, X and P with any.
+/// Anything else ends where it starts.
+fn find_erase_end(printed: [u8], position: u64) -> u64 {
+    if printed[position] != 0x1b || position + 2 >= printed.len() || printed[position + 1] != '[' { return position }
+    let last = position + 2
+    let erases_from_cursor = true
+    while last < printed.len() && printed[last] >= '0' && printed[last] <= '9' {
+        if printed[last] != '0' { erases_from_cursor = false }
+        last += 1
+    }
+    if last == printed.len() { return position }
+    match printed[last] {
+        'K' | 'J' => if erases_from_cursor { last + 1 } else { position },
+        'X' | 'P' => last + 1,
+        _ => position,
+    }
+}
+
+/// Programs ask their terminal what it is and what it can do. They get tmux's answer, or none where tmux gives none.
+fn translate_answer(answer: str) -> Option<str> {
+    if answer.starts_with("\u{1b}[?") && answer.ends_with("c") { return .Some(DEVICE_ANSWER.clone()) }
+    if answer.starts_with("\u{1b}[>") && answer.ends_with("c") { return .Some(SECOND_DEVICE_ANSWER.clone()) }
+    if answer.starts_with("\u{1b}P>|") { return .Some("\u{1b}P>|tmux $TMUX_VERSION\u{1b}\\") }
+    if !answer.starts_with("\u{1b}[") || answer.contains("?") { return .None }
+    // What is left are the cursor's place (R), the size (t) and "all is well" (n).
+    if ["R", "t", "n"].any({ ending => answer.ends_with(ending) }) { .Some(answer.clone()) } else { .None }
+}

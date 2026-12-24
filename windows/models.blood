@@ -1,0 +1,24 @@
+namespace btmux
+
+@derive(Copy, Eq)
+struct WindowID { number: u64 }
+
+struct Window {
+    id: WindowID,
+    session_id: SessionID,
+    index: u64,
+    name: str,
+    named_at_nanoseconds: u64,
+    pane_id: PaneID,
+    has_bell: bool,
+    options: Options,
+}
+
+struct WindowCreateBody { index: u64, name: Option<str>, pane: PaneCreateBody }
+
+/// Where a new window goes. Without an index it takes the first free one.
+@derive(Copy)
+struct NewWindowDestination { session_position: u64, index: Option<u64> }
+
+@derive(Copy)
+enum WindowError { IndexTaken(u64) }

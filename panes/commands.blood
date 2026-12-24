@@ -1,0 +1,70 @@
+namespace btmux
+
+fn run_list_panes(server: Server, command: Command) -> str needs { std.sys.Host } fails { TargetError, FormatError } {
+    if command.has_flag('a') {
+        let format = command.find_value('F') ?? "$PANE_SESSION_FORMAT$PANE_WINDOW_FORMAT$PANE_LIST_FORMAT"
+        return list_windows(server, fetch_every_window_position(server), format)?
+    }
+    if command.has_flag('s') {
+        let target = find_target(server, command, .Session)?
+        let windows = fetch_window_positions(server, server.sessions[target.session_position].id)
+        return list_windows(server, windows, command.find_value('F') ?? "$PANE_WINDOW_FORMAT$PANE_LIST_FORMAT")?
+    }
+    let target = find_target(server, command, .Window)?
+    expand_lines(server, [.Some(target)], command.find_value('F') ?? PANE_LIST_FORMAT.clone())?
+}
+
+fn run_capture_pane(mut server: Server, command: Command) -> str fails { CommandError, TargetError } {
+    let target = find_target(server, command, .Pane)?
+    // Without -p tmux fills a paste buffer, and btmux has none.
+    if !command.has_flag('p') { fail CommandError.PasteBufferNotHereYet }
+    let body = PaneCaptureBody {
+        start: read_capture_edge(command.find_value('S')),
+        end: read_capture_edge(command.find_value('E')),
+        wrapped_lines: if command.has_flag('J') { .Joined } else { .Apart },
+        colours: if command.has_flag('e') { .Kept } else { .Dropped },
+    }
+    capture_pane(mut server.panes[target.pane_position], body)
+}
+
+fn read_capture_edge(text: Option<str>) -> CaptureEdge {
+    let .Some(edge_text) = text else { return .NotSet }
+    if edge_text == "-" { return .Furthest }
+    let number = std.num.parse_i64(edge_text) catch { std.Malformed { .. } | std.Overflow { .. } => return .NotSet }
+    .Line(number)
+}
+
+fn run_send_keys(mut server: Server, command: Command) -> str
+    needs { std.os.Libc, pty.PtySys } fails { TargetError, PaneError } {
+    let target = find_target(server, command, .Pane)?
+    // -X belongs to tmux's copy mode, and btmux has no modes a pane could be in.
+    if command.has_flag('X') { fail PaneError.NotInMode }
+    let uses_application_keys = server.panes[target.pane_position].screen.modes().app_cursor
+    let cursor_keys: CursorKeys = if uses_application_keys { .Application } else { .Normal }
+    let typed = std.bytes.Bytes.new()
+    for word in command.words {
+        typed.push_str(if command.has_flag('l') { word.clone() } else { encode_key_word(word, cursor_keys) })
+    }
+    type_into_pane(mut server, target.pane_position, typed.view_of())?
+    ""
+}
+
+fn run_respawn_pane(mut server: Server, command: Command) -> str
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { TargetError, PaneError } {
+    let target = find_target(server, command, .Pane)?
+    let body = server.panes[target.pane_position].program.clone()
+    if !command.words.is_empty() { body.words = command.words.clone() }
+    if command.has_flag('c') { body.working_folder = read_working_folder(command) }
+    respawn_pane(mut server, target, body, if command.has_flag('k') { .ReplaceRunning } else { .OnlyWhenDead })?
+    ""
+}
+
+/// With -p it prints. Without it tmux shows the text to whoever is attached, and here nobody is.
+fn run_display_message(server: Server, command: Command) -> str
+    needs { std.sys.Host } fails { CommandError, FormatError } {
+    let target = find_shown_target(server, command)
+    if command.has_flag('F') && !command.words.is_empty() { fail CommandError.TwoFormats }
+    let format = command.words.get_cloned(0) ?? command.find_value('F') ?? MESSAGE_FORMAT.clone()
+    let message = expand_format(server, target, write_date(format, std.sys.Clock.wall())?)?
+    if command.has_flag('p') { "$message\n" } else { "" }
+}

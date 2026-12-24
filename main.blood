@@ -1,0 +1,10 @@
+namespace btmux
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.os.Libc, pty.PtySys } {
+        let arguments = std.os.args()
+        if arguments.len() != 2 || arguments[0] != SERVER_ARGUMENT { return run_client(arguments) }
+        run_server(arguments[1]) catch { std.sys.IoError { .. } | std.os.Errno { .. } => return 1 }
+        0
+    }
+}

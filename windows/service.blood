@@ -1,0 +1,128 @@
+namespace btmux
+
+/// Makes a window and starts its program. A window you name yourself keeps that name. Any other is renamed after
+/// what runs in it.
+fn create_window(mut server: Server, body: WindowCreateBody) -> WindowID
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { PaneError } {
+    let window_id = WindowID { number: server.next_window_number }
+    let pane_id = create_pane(mut server, body.pane)?
+    let options = NO_OPTIONS
+    if body.name.is_some() { options.automatic_rename = .Some(false) }
+    server.windows.push(Window {
+        id: window_id,
+        session_id: body.pane.session_id,
+        index: body.index,
+        name: body.name.clone() ?? name_program(describe_program(body.pane.program)),
+        named_at_nanoseconds: std.sys.Clock.now(),
+        pane_id,
+        has_bell: false,
+        options,
+    })
+    server.next_window_number += 1
+    window_id
+}
+
+/// Switches a session to a window. tmux marks the one you came from with a -.
+fn select_window(mut server: Server, session_position: u64, window_id: WindowID) {
+    let earlier_id = server.sessions[session_position].current_window_id
+    if earlier_id == window_id { return }
+    server.sessions[session_position].earlier_window_ids.retain { earlier => earlier != window_id }
+    server.sessions[session_position].earlier_window_ids.push(earlier_id)
+    show_window(mut server, session_position, window_id)
+}
+
+/// Makes a window the one you see in its session. You've seen it now, so its bell mark goes.
+fn show_window(mut server: Server, session_position: u64, window_id: WindowID) {
+    server.sessions[session_position].current_window_id = window_id
+    let .Some(window_position) = find_window_position(server, window_id) else { return }
+    server.windows[window_position].has_bell = false
+}
+
+/// Closes a window and its pane. A session goes with its last window.
+fn close_window(mut server: Server, window_id: WindowID) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let .Some(window_position) = find_window_position(server, window_id) else { return }
+    let session_id = server.windows[window_position].session_id
+    close_pane(mut server, server.windows[window_position].pane_id)
+    server.windows.retain { window => window.id != window_id }
+    let .Some(session_position) = find_session_position(server, session_id) else { return }
+    let remaining_window_ids: Vec<WindowID> = [
+        server.windows[position].id for position in fetch_window_positions(server, session_id)
+    ]
+    if remaining_window_ids.is_empty() {
+        server.sessions.retain { session => session.id != session_id }
+        return
+    }
+    server.sessions[session_position].earlier_window_ids.retain { earlier => earlier != window_id }
+    if server.sessions[session_position].current_window_id != window_id { return }
+    let next_id = server.sessions[session_position].earlier_window_ids.pop() ?? remaining_window_ids[0]
+    show_window(mut server, session_position, next_id)
+}
+
+fn fetch_window_positions(server: Server, session_id: SessionID) -> Vec<u64> {
+    let positions: Vec<u64> = []
+    for position in 0..server.windows.len() {
+        if server.windows[position].session_id == session_id { positions.push(position) }
+    }
+    positions.sort_by_key { position => server.windows[position].index }
+    positions
+}
+
+fn find_window_position(server: Server, window_id: WindowID) -> Option<u64> {
+    server.windows.find_index { window => window.id == window_id }
+}
+
+fn find_indexed_window_position(server: Server, session_id: SessionID, index: u64) -> Option<u64> {
+    server.windows.find_index { window => window.session_id == session_id && window.index == index }
+}
+
+fn find_free_index(server: Server, session_id: SessionID) -> u64 {
+    let index: u64 = 0
+    while find_indexed_window_position(server, session_id, index).is_some() { index += 1 }
+    index
+}
+
+/// Names each window after the program in it once something was printed, unless somebody chose the name.
+fn rename_windows(mut server: Server) needs { std.sys.Fs, std.sys.Env, std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    for pane_position in 0..server.panes.len() {
+        if !server.panes[pane_position].has_printed { continue }
+        let .Some(target) = find_pane_target(server, pane_position) else { continue }
+        if now - server.windows[target.window_position].named_at_nanoseconds < NAME_PAUSE_NANOSECONDS { continue }
+        server.panes[pane_position].has_printed = false
+        if !fetch_automatic_rename(server, target) { continue }
+        let name = fetch_current_command(server.panes[pane_position])
+        if server.panes[pane_position].state is .Dead(_) { name.push(DEAD_NAME_ENDING) }
+        server.windows[target.window_position].name = name
+        server.windows[target.window_position].named_at_nanoseconds = now
+    }
+}
+
+/// tmux's 16-bit checksum of the layout, then the layout: one pane that fills the window.
+fn describe_layout(server: Server, target: Target) -> str {
+    let session = server.sessions[target.session_position]
+    let pane_id = server.panes[target.pane_position].id
+    let layout = "${session.size.cols}x${session.size.rows},0,0,${pane_id.number}"
+    let checksum: u32 = 0
+    for character in layout.chars() { checksum = ((checksum >> 1) + ((checksum & 1) << 15) + character) & 0xFFFF }
+    "${std.enc.hex_str([(checksum >> 8).to_u8(), (checksum & 0xFF).to_u8()])},$layout"
+}
+
+fn describe_window_flags(server: Server, target: Target) -> str {
+    let window = server.windows[target.window_position]
+    let session = server.sessions[target.session_position]
+    let flags = ""
+    if window.has_bell { flags.push("!") }
+    if session.current_window_id == window.id { flags.push("*") }
+    if find_earlier_window_id(session) == .Some(window.id) { flags.push("-") }
+    flags
+}
+
+/// Every window there is: session by session, in the order of their names.
+fn fetch_every_window_position(server: Server) -> Vec<u64> {
+    let positions: Vec<u64> = []
+    for session_position in fetch_session_positions_by_name(server) {
+        let session_id = server.sessions[session_position].id
+        for window_position in fetch_window_positions(server, session_id) { positions.push(window_position) }
+    }
+    positions
+}

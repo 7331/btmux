@@ -1,0 +1,72 @@
+namespace btmux
+
+/// Makes a session with one window in it. Without a name it's called after its number, as in tmux.
+fn create_session(mut server: Server, body: SessionCreateBody)
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { SessionError, PaneError } {
+    let session_id = SessionID { number: server.next_session_number }
+    let name = match body.session_name {
+        .Some(asked_name) => clean_session_name(asked_name),
+        .None => find_free_number(server),
+    }
+    if name.is_empty() { fail SessionError.NameEmpty }
+    if find_named_session_position(server, name).is_some() { fail SessionError.NameTaken(name) }
+    let window_id = create_window(mut server, WindowCreateBody {
+        index: 0,
+        name: body.window_name.clone(),
+        pane: PaneCreateBody {
+            session_id,
+            program: body.program.clone(),
+            size: body.size,
+            history_limit_lines: fetch_history_limit(server, NO_OPTIONS),
+        },
+    })?
+    server.sessions.push(Session {
+        id: session_id,
+        name,
+        created_at_seconds: fetch_now_seconds(),
+        current_window_id: window_id,
+        earlier_window_ids: [],
+        size: body.size,
+        options: NO_OPTIONS,
+    })
+    server.next_session_number += 1
+}
+
+/// tmux uses . and : inside targets, so a name can't have them.
+fn clean_session_name(name: str) -> str { name.replace(".", "_").replace(":", "_") }
+
+fn find_free_number(server: Server) -> str {
+    let number = server.next_session_number
+    while find_named_session_position(server, "$number").is_some() { number += 1 }
+    "$number"
+}
+
+fn find_session_position(server: Server, session_id: SessionID) -> Option<u64> {
+    server.sessions.find_index { session => session.id == session_id }
+}
+
+fn find_named_session_position(server: Server, name: str) -> Option<u64> {
+    server.sessions.find_index { session => session.name == name }
+}
+
+/// The window you were in before the current one.
+fn find_earlier_window_id(session: Session) -> Option<WindowID> {
+    if session.earlier_window_ids.is_empty() { return .None }
+    .Some(session.earlier_window_ids[session.earlier_window_ids.len() - 1])
+}
+
+/// Closes a session with everything in it.
+fn close_session(mut server: Server, session_id: SessionID) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    while server.windows.find_index({ window => window.session_id == session_id }) is .Some(position) {
+        close_window(mut server, server.windows[position].id)
+    }
+}
+
+fn fetch_session_positions_by_name(server: Server) -> Vec<u64> {
+    let positions: Vec<u64> = [position for position in 0..server.sessions.len()]
+    positions.sort_by_key { position => server.sessions[position].name.clone() }
+    positions
+}
+
+/// The server goes with its last session.
+fn stop_when_empty(mut server: Server) { if server.sessions.is_empty() { server.is_stopping = true } }

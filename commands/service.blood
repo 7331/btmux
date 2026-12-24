@@ -1,0 +1,110 @@
+namespace btmux
+
+/// Runs one btmux call. Its commands run in order, and the first that fails ends the call.
+fn run_call(mut server: Server, body: CommandBody) -> CommandResponse
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    if server.is_stopping { return CommandResponse { output: "", error: "server exited unexpectedly\n" } }
+    let caller = Caller { working_folder: body.working_folder.clone(), pane_id: read_calling_pane(body.calling_pane) }
+    let arguments: Vec<str> = if body.arguments.is_empty() { [DEFAULT_COMMAND.clone()] } else { body.arguments.clone() }
+    let output = ""
+    let error = run_commands(mut server, caller, split_commands(arguments), mut output)
+    stop_when_empty(mut server)
+    CommandResponse { output, error }
+}
+
+fn read_calling_pane(text: Option<str>) -> Option<PaneID> {
+    let pane_text = text?
+    if !pane_text.starts_with("%") { return .None }
+    .Some(PaneID { number: read_id_number(pane_text)? })
+}
+
+/// Runs the commands and collects what they print. Every message a command can end with is here, in tmux's exact
+/// words, because scripts look for them. No message means it all worked.
+fn run_commands(mut server: Server, caller: Caller, calls: Vec<Vec<str>>, mut output: str) -> str
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } {
+    let problem = try {
+        let commands: Vec<Command> = []
+        for words in calls { commands.push(parse_command(words, caller)?) }
+        for command in commands { output.push(run_command(mut server, command)?) }
+        return ""
+    } catch {
+        CommandError.NotKnown(name) => "unknown command: $name",
+        CommandError.Ambiguous { name, choices } => {
+            "ambiguous command: $name, could be: ${std.text.join(choices, ", ")}"
+        },
+        CommandError.NotHereYet(name) => "btmux doesn't have $name yet",
+        CommandError.FlagNotKnown { command, letter } => "command $command: unknown flag -$letter",
+        CommandError.FlagNotHereYet { command, letter } => "btmux doesn't have $command -$letter yet",
+        CommandError.FlagNeedsValue { command, letter } => "command $command: -$letter expects an argument",
+        CommandError.TooManyWords { command, maximum_words } => {
+            "command $command: too many arguments (need at most $maximum_words)"
+        },
+        CommandError.TooFewWords { command, minimum_words } => {
+            "command $command: too few arguments (need at least $minimum_words)"
+        },
+        CommandError.TwoFormats => "only one of -F or argument must be given",
+        CommandError.SizeNotValid { side, problem } => "${describe_size_side(side)} ${describe_size_problem(problem)}",
+        CommandError.AttachNotHereYet => "btmux can't attach yet: start the session with -d",
+        CommandError.PasteBufferNotHereYet => "btmux has no paste buffer yet: use capture-pane with -p",
+        TargetError.SessionNotFound(text) => "can't find session: $text",
+        TargetError.WindowNotFound(text) => "can't find window: $text",
+        TargetError.PaneNotFound(text) => "can't find pane: $text",
+        TargetError.NoSuchSession(text) => "no such session: $text",
+        TargetError.NoSuchWindow(text) => "no such window: $text",
+        TargetError.NoSuchPane(text) => "no such pane: $text",
+        TargetError.NothingRunning => "no current target",
+        SessionError.NameTaken(name) => "duplicate session: $name",
+        SessionError.NameEmpty => "invalid session: ",
+        WindowError.IndexTaken(index) => "create window failed: index $index in use",
+        PaneError.NotStarted(program) => "couldn't start $program",
+        PaneError.StillActive(pane) => "respawn pane failed: pane $pane still active",
+        PaneError.InputFull => "the program in this pane isn't reading its input",
+        PaneError.NotInMode => "not in a mode",
+        OptionError.NotKnown(name) => "invalid option: $name",
+        OptionError.ValueNotKnown(value) => "unknown value: $value",
+        OptionError.ValueNotFlag(value) => "bad value: $value",
+        OptionError.ValueNotNumber(value) => "value is invalid: $value",
+        OptionError.ValueTooLarge(value) => "value is too large: $value",
+        OptionError.ValueMissing => "empty value",
+        FormatError.ModifierNotKnown(modifier) => "btmux doesn't have the format #{$modifier:...} yet",
+        FormatError.TooDeep => "this format is nested too deep",
+        FormatError.TimeNotRead => "btmux can't read this machine's time zone",
+    }
+    "$problem\n"
+}
+
+fn describe_size_side(side: SizeSide) -> str {
+    match side {
+        .Width => "width",
+        .Height => "height",
+    }
+}
+
+fn describe_size_problem(problem: SizeProblem) -> str {
+    match problem {
+        .NotNumber => "invalid",
+        .TooSmall => "too small",
+        .TooLarge => "too large",
+    }
+}
+
+fn run_command(mut server: Server, command: Command) -> str
+    needs { std.sys.Host, std.os.Libc, pty.PtySys }
+    fails { CommandError, TargetError, SessionError, WindowError, PaneError, OptionError, FormatError } {
+    match command.kind {
+        .NewSession => run_new_session(mut server, command)?,
+        .HasSession => run_has_session(server, command)?,
+        .ListSessions => run_list_sessions(server, command)?,
+        .KillSession => run_kill_session(mut server, command)?,
+        .KillServer => run_kill_server(mut server),
+        .NewWindow => run_new_window(mut server, command)?,
+        .ListWindows => run_list_windows(server, command)?,
+        .ListPanes => run_list_panes(server, command)?,
+        .CapturePane => run_capture_pane(mut server, command)?,
+        .SendKeys => run_send_keys(mut server, command)?,
+        .RespawnPane => run_respawn_pane(mut server, command)?,
+        .DisplayMessage => run_display_message(server, command)?,
+        .SetOption => run_set_option(mut server, command)?,
+        .ShowOptions => run_show_options(server, command)?,
+    }
+}

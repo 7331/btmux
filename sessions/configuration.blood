@@ -1,0 +1,5 @@
+namespace btmux
+
+const DEFAULT_WIDTH_COLUMNS: u64 = 80
+const DEFAULT_HEIGHT_ROWS: u64 = 24
+const MAXIMUM_SIZE_CELLS: u64 = 10_000

@@ -1,0 +1,169 @@
+namespace btmux
+
+/// Sends one command to the server and prints what comes back.
+fn run_client(arguments: Vec<str>) -> u8 needs { std.sys.Host, std.os.Libc } {
+    let outcome = try {
+        match move parse_client_flags(arguments)? {
+            .ShowVersion => CommandResponse { output: "btmux $BTMUX_VERSION\n", error: "" },
+            .Run(options) => send_command(options)?,
+        }
+    } catch {
+        client_error => CommandResponse { output: "", error: "${describe_client_error(client_error)}\n" },
+    }
+    std.sys.Stdio.write_out(outcome.output) ?? ()
+    std.os.eprint(outcome.error) ?? ()
+    if outcome.error.is_empty() { 0 } else { 1 }
+}
+
+fn parse_client_flags(arguments: Vec<str>) -> ClientFlags
+    needs { std.sys.Host, std.os.Libc } fails { ClientError } {
+    let socket_name: Option<str> = .None
+    let chosen_path: Option<str> = .None
+    let position: u64 = 0
+    while position < arguments.len() && arguments[position].starts_with("-") && arguments[position].len() > 1 {
+        let word = arguments[position].clone()
+        position += 1
+        // tmux's -u and -2 are about your own terminal, and nothing is shown there.
+        let flag = word.byte(1)
+        if flag == 'u' || flag == '2' { continue }
+        if flag == 'V' { return .ShowVersion }
+        let value = word[2..word.len()].clone()
+        if value.is_empty() {
+            value = arguments.get_cloned(position) ?? fail ClientError.Usage
+            position += 1
+        }
+        match flag {
+            'L' => socket_name = .Some(value),
+            'S' => chosen_path = .Some(value),
+            'f' => if value != NO_CONFIGURATION_FILE { fail ClientError.ConfigurationFile(value) },
+            _ => fail ClientError.Usage,
+        }
+    }
+    let socket_path = match chosen_path {
+        .Some(path) => path.clone(),
+        .None => match socket_name {
+            .Some(name) => std.path.join(open_socket_folder()?, name),
+            .None => read_own_socket() ?? std.path.join(open_socket_folder()?, DEFAULT_SOCKET_NAME),
+        },
+    }
+    .Run(ClientOptions { socket_path, arguments: arguments.slice(position, arguments.len()) })
+}
+
+/// Inside a pane, BTMUX says which server the pane belongs to: its socket, process number and session.
+fn read_own_socket() -> Option<str> needs { std.sys.Env } {
+    let variable = std.sys.Env.var_non_empty(SOCKET_VARIABLE)?
+    .Some(variable.split(",")[0].clone())
+}
+
+/// The sockets live in a folder of your own, because whoever reaches one can type into your panes. We make it when
+/// it isn't there, and don't use one that is somebody else's or open to everybody.
+fn open_socket_folder() -> str needs { std.sys.Host, std.os.Libc } fails { ClientError } {
+    let temporary_folder = std.sys.Env.var_non_empty(TEMPORARY_FOLDER_VARIABLE) ?? DEFAULT_TEMPORARY_FOLDER.clone()
+    let user_number = std.os.current_euid() ?? fail ClientError.UserNotKnown
+    let folder = std.path.join(temporary_folder, "$SOCKET_FOLDER_PREFIX$user_number")
+    std.sys.Fs.create_dir_mode(folder, SOCKET_FOLDER_MODE) catch {
+        std.sys.IoError { kind, .. } => {
+            if kind != std.sys.IoKind.Exists { fail ClientError.FolderNotCreated(folder.clone()) }
+        },
+    }
+    let details = std.sys.Fs.lstat(folder) catch { _ => fail ClientError.FolderNotCreated(folder.clone()) }
+    if details.kind != std.sys.FileKind.Dir { fail ClientError.NotFolder(folder) }
+    let owner = std.os.lstat(folder) catch { _ => fail ClientError.FolderNotCreated(folder.clone()) }
+    let is_open_to_others = (details.mode & UNSAFE_MODE_BITS) != 0
+    if std.sys.stat_uid(owner) != user_number || is_open_to_others { fail ClientError.UnsafeFolder(folder) }
+    folder
+}
+
+fn send_command(options: ClientOptions) -> CommandResponse needs { std.sys.Host, std.os.Libc } fails { ClientError } {
+    let body = CommandBody {
+        version: BTMUX_VERSION.clone(),
+        arguments: options.arguments.clone(),
+        working_folder: std.sys.Fs.resolve(".") ?? "/",
+        calling_pane: std.sys.Env.var_non_empty(PANE_VARIABLE),
+    }
+    let connection = connect_or_start(options)?
+    let answer = exchange_message(connection, std.json.encode(body))
+    std.os.close_quiet(move connection)
+    let .Some(text) = answer else { fail ClientError.ConnectionLost }
+    std.json.decode<CommandResponse>(text) catch { _ => fail ClientError.ConnectionLost }
+}
+
+fn connect_or_start(options: ClientOptions) -> std.os.Fd needs { std.sys.Host, std.os.Libc } fails { ClientError } {
+    match move try std.os.unix_connect(options.socket_path) {
+        .Ok(connection) => connection,
+        .Err(connect_error) => {
+            if starts_server(options.arguments) { return start_server(options.socket_path)? }
+            let socket_path = options.socket_path.clone()
+            if connect_error.code == std.os.ECONNREFUSED { fail ClientError.NoServer(socket_path) }
+            fail ClientError.NotConnected { socket_path, error_code: connect_error.code }
+        },
+    }
+}
+
+/// Two agents can ask for the first session at the same moment. The lock lets one of them start the
+/// server, and the other then finds it running.
+fn start_server(socket_path: str) -> std.os.Fd needs { std.sys.Host, std.os.Libc } fails { ClientError } {
+    let lock = std.os.lock_file_blocking("$socket_path$LOCK_FILE_SUFFIX") catch {
+        _ => fail ClientError.ServerNotStarted(socket_path.clone()),
+    }
+    defer std.os.close_quiet(move lock)
+    if (try std.os.unix_connect(socket_path)).ok() is .Some(connection) { return connection }
+    std.os.unlink_quiet(socket_path)
+    launch_server(socket_path) catch { _ => fail ClientError.ServerNotStarted(socket_path.clone()) }
+    for _ in 0..SERVER_START_ATTEMPTS {
+        if (try std.os.unix_connect(socket_path)).ok() is .Some(connection) { return connection }
+        std.sys.Clock.sleep(std.time.millis(SERVER_START_PAUSE_MILLISECONDS))
+    }
+    fail ClientError.ServerNotStarted(socket_path.clone())
+}
+
+/// Blood can't fork, so we start this same program again in its own session. It outlives your shell.
+fn launch_server(socket_path: str) needs { std.sys.Host, std.os.Libc } fails { std.sys.IoError, std.os.Errno } {
+    let command = std.sys.argv_command([std.os.self_path()?, SERVER_ARGUMENT.clone(), socket_path.clone()])
+    command.cwd = "/"
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let child = std.sys.spawn_io(command, options)?
+    match move std.sys.IoChild.detach(move child) {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child: unreleased, error: detach_error }) => {
+            std.sys.IoChild.abort(move unreleased)
+            fail detach_error
+        },
+    }
+}
+
+fn exchange_message(connection: std.os.Fd, message: str) -> Option<str> needs { std.os.Libc } {
+    std.os.send_all(connection, frame_message(message).view_of()) catch { std.os.Errno { .. } => return .None }
+    let received = std.bytes.Bytes.new()
+    loop {
+        let answer = read_message(received) catch { std.Malformed { .. } => return .None }
+        if answer.is_some() { return answer }
+        let count = received.read_from_fd(connection, ANSWER_READ_BYTES) catch { std.os.Errno { .. } => return .None }
+        if count == 0 { return .None }
+    }
+}
+
+fn describe_client_error(client_error: ClientError) -> str {
+    match client_error {
+        .Usage => CLIENT_USAGE.clone(),
+        .UserNotKnown => "btmux can't find out which user you are",
+        .NotFolder(path) => "$path is not a directory",
+        .UnsafeFolder(folder) => "directory $folder has unsafe permissions",
+        .FolderNotCreated(folder) => "couldn't create directory $folder",
+        .NoServer(socket_path) => "no server running on $socket_path",
+        .NotConnected { socket_path, error_code } => {
+            let reason = std.os.Errno.message(std.os.Errno { code: error_code })
+            "error connecting to $socket_path ($reason)"
+        },
+        .ServerNotStarted(socket_path) => "btmux couldn't start its server on $socket_path",
+        .ConnectionLost => "server exited unexpectedly",
+        .ConfigurationFile(path) => "btmux doesn't read configuration files yet: $path",
+    }
+}

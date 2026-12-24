@@ -1,0 +1,77 @@
+namespace btmux
+
+fn run_new_window(mut server: Server, command: Command) -> str
+    needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { TargetError, WindowError, PaneError } {
+    let destination = find_new_window_destination(server, command)?
+    let session = server.sessions[destination.session_position]
+    let index = destination.index ?? find_free_index(server, session.id)
+    if find_indexed_window_position(server, session.id, index).is_some() { fail WindowError.IndexTaken(index) }
+    let window_id = create_window(mut server, WindowCreateBody {
+        index,
+        name: command.find_value('n'),
+        pane: PaneCreateBody {
+            session_id: session.id,
+            program: read_program(command),
+            size: session.size,
+            history_limit_lines: fetch_history_limit(server, session.options),
+        },
+    })?
+    if !command.has_flag('d') { select_window(mut server, destination.session_position, window_id) }
+    ""
+}
+
+/// new-window's -t is where the window goes: `api` means the next free index there, `api:7` means index 7.
+fn find_new_window_destination(server: Server, command: Command) -> NewWindowDestination fails { TargetError } {
+    let current = find_current_target(server, command.caller)
+    let .Some(text) = command.find_value('t') else {
+        let target = current ?? fail TargetError.NothingRunning
+        return NewWindowDestination { session_position: target.session_position, index: .None }
+    }
+    let .Some(colon) = (try text.find(":")).ok() else { return find_bare_destination(server, current, text)? }
+    let session_text = text[0..colon].clone()
+    let window_text = text[colon + 1..text.len()].clone()
+    let session_position = if session_text.is_empty() {
+        let target = current ?? fail TargetError.NothingRunning
+        target.session_position
+    } else {
+        find_target_session_position(server, session_text) ?? fail TargetError.SessionNotFound(session_text)
+    }
+    if window_text.is_empty() { return NewWindowDestination { session_position, index: .None } }
+    let index = find_named_index(server, session_position, window_text)
+    NewWindowDestination { session_position, index: .Some(index ?? fail TargetError.WindowNotFound(window_text)) }
+}
+
+/// Without a colon it's an index or a window in the session you're in, and only then a session's name.
+fn find_bare_destination(server: Server, current: Option<Target>, text: str) -> NewWindowDestination
+    fails { TargetError } {
+    if current is .Some(target) {
+        let session_position = target.session_position
+        let index = find_named_index(server, session_position, text)
+        if index.is_some() { return NewWindowDestination { session_position, index } }
+    }
+    let session_position = find_target_session_position(server, text) ?? fail TargetError.WindowNotFound(text.clone())
+    NewWindowDestination { session_position, index: .None }
+}
+
+/// A number is an index even when no window has it yet.
+fn find_named_index(server: Server, session_position: u64, text: str) -> Option<u64> {
+    if parse_number(text) is .Some(index) { return .Some(index) }
+    .Some(server.windows[find_target_window_position(server, session_position, text)?].index)
+}
+
+fn run_list_windows(server: Server, command: Command) -> str
+    needs { std.sys.Host } fails { TargetError, FormatError } {
+    if command.has_flag('a') {
+        let format = command.find_value('F') ?? EVERY_WINDOW_LIST_FORMAT.clone()
+        return list_windows(server, fetch_every_window_position(server), format)?
+    }
+    let target = find_target(server, command, .Session)?
+    let windows = fetch_window_positions(server, server.sessions[target.session_position].id)
+    list_windows(server, windows, command.find_value('F') ?? WINDOW_LIST_FORMAT.clone())?
+}
+
+/// A window has one pane, so this lists panes just as well.
+fn list_windows(server: Server, windows: Vec<u64>, format: str) -> str needs { std.sys.Host } fails { FormatError } {
+    let targets: Vec<Option<Target>> = [find_window_target(server, position) for position in windows]
+    expand_lines(server, targets, format)?
+}

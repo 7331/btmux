@@ -1,0 +1,10 @@
+namespace btmux
+
+const CONNECTION_BACKLOG: i32 = 128
+const SOCKET_MODE: u32 = 0o600
+const READ_BYTES: u64 = 65_536
+/// A request bigger than this isn't one of ours.
+const MAXIMUM_MESSAGE_BYTES: u64 = 16_777_216
+const MESSAGE_LENGTH_BYTES: u64 = 4
+/// Blood can't tell us when a program ends, so we look this often. We also look before every command.
+const EXIT_CHECK_NANOSECONDS: u64 = 500_000_000

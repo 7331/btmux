@@ -1,0 +1,8 @@
+namespace btmux
+
+const DEFAULT_AUTOMATIC_RENAME: bool = true
+/// tmux keeps 2,000 lines. Agent transcripts need more.
+const DEFAULT_HISTORY_LIMIT_LINES: u64 = 50_000
+const DEFAULT_REMAIN_ON_EXIT: RemainOnExit = .Off
+const MAXIMUM_HISTORY_LIMIT_LINES: u64 = 2_147_483_647
+const NO_OPTIONS: Options = Options { automatic_rename: .None, history_limit_lines: .None, remain_on_exit: .None }
