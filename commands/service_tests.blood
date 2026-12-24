@@ -9,14 +9,14 @@ const TMUX_PROGRAM: str = "tmux -f /dev/null -L compare"
 const BTMUX_PROGRAM: str = "btmux -L compare"
 const WAIT_ATTEMPTS: u64 = 250
 const WAIT_PAUSE_MILLISECONDS: i64 = 20
-const RUN_TIME_NANOSECONDS: u64 = 10_000_000_000
+const COMMAND_TIMEOUT_NANOSECONDS: u64 = 10_000_000_000
 
 @derive(Copy)
-enum TestError { AnswersDiffer }
+enum TestError { AnswersDiffer, ServerStillRunning }
 
 /// Blood only names the error of a test that fails, so what differs is printed first.
-fn show_difference(call: str, expected: str, answered: str) -> TestError needs { std.sys.Stdio } {
-    std.sys.Stdio.write_out("\n$call\n--- tmux\n$expected\n--- btmux\n$answered\n") ?? ()
+fn show_difference(call: str, tmux_answer: str, btmux_answer: str) -> TestError needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out("\n$call\n--- tmux\n$tmux_answer\n--- btmux\n$btmux_answer\n") ?? ()
     TestError.AnswersDiffer
 }
 
@@ -42,41 +42,50 @@ fn build_test_command(folder: str, line: str) -> std.sys.Command needs { std.sys
     let build_folder = std.path.join(std.sys.Fs.resolve(".") ?? "/", "build")
     let command = std.sys.shell_command(line)
     command.cwd = "${folder}/work"
-    command.env = .Some(["PATH=$build_folder:/usr/bin:/bin", "HOME=/root", "SHELL=/bin/bash", "LANG=C.UTF-8", "TMUX_TMPDIR=${folder}"])
+    command.env = .Some([
+        "PATH=$build_folder:/usr/bin:/bin",
+        "HOME=/root",
+        "SHELL=/bin/bash",
+        "LANG=C.UTF-8",
+        "TMUX_TMPDIR=${folder}",
+    ])
     command.stdout = .Capture
     command.stderr = .Capture
-    command.timeout_ns = RUN_TIME_NANOSECONDS
+    command.timeout_ns = COMMAND_TIMEOUT_NANOSECONDS
     command
 }
 
 /// Output, errors and exit code. The socket's name, the time and tmux's own memory use can't be the same, so they go.
 fn describe_answer(output: std.sys.Output) -> str {
     let answer = "${output.stdout}errors: ${output.stderr}exit: ${output.status}"
-    let shown: Vec<str> = []
+    let comparable_lines: Vec<str> = []
     for line in answer.replace("/btmux-", "/tmux-").split("\n") {
-        let line_start = if line.starts_with("Pane is dead") { line.split(",")[0].clone() } else { line.split(" (created ")[0].clone() }
-        shown.push(line_start.split("] [history ")[0].clone())
+        let time_marker = if line.starts_with("Pane is dead") { "," } else { " (created " }
+        let line_without_time = line.split(time_marker)[0].clone()
+        comparable_lines.push(line_without_time.split("] [history ")[0].clone())
     }
-    std.text.join(shown, "\n")
+    std.text.join(comparable_lines, "\n")
 }
 
 /// Runs one call through both and expects the same answer.
 fn compare(folder: str, call: str) needs { std.sys.Host } fails { std.sys.IoError, TestError } {
-    let (expected, answered) = run_both(folder, call)?
-    if answered != expected { fail show_difference(call, expected, answered) }
+    let (tmux_answer, btmux_answer) = run_both(folder, call)?
+    if btmux_answer != tmux_answer { fail show_difference(call, tmux_answer, btmux_answer) }
 }
 
-fn compare_all(folder: str, calls: Vec<str>) needs { std.sys.Host } fails { std.sys.IoError, TestError } { for call in calls { compare(folder, call)? } }
+fn compare_all(folder: str, calls: Vec<str>) needs { std.sys.Host } fails { std.sys.IoError, TestError } {
+    for call in calls { compare(folder, call)? }
+}
 
 /// Programs start and print in their own time. This waits until both answers have the text.
 fn wait_for(folder: str, call: str, text: str) needs { std.sys.Host } fails { std.sys.IoError, TestError } {
     for _ in 0..WAIT_ATTEMPTS {
-        let (expected, answered) = run_both(folder, call)?
-        if expected.contains(text) && answered.contains(text) { return }
+        let (tmux_answer, btmux_answer) = run_both(folder, call)?
+        if tmux_answer.contains(text) && btmux_answer.contains(text) { return }
         std.sys.Clock.sleep(std.time.millis(WAIT_PAUSE_MILLISECONDS))
     }
-    let (expected, answered) = run_both(folder, call)?
-    fail show_difference("$call never shows $text", expected, answered)
+    let (tmux_answer, btmux_answer) = run_both(folder, call)?
+    fail show_difference("$call never shows $text", tmux_answer, btmux_answer)
 }
 
 test "sessions and windows are made, listed and closed as in tmux" {
@@ -100,14 +109,18 @@ test "sessions and windows are made, listed and closed as in tmux" {
         wait_for(folder, "capture-pane -p -t api_two_x", "world")?
         wait_for(folder, "display-message -p -t api:7 '#{window_name}'", "tail")?
         wait_for(folder, "display-message -p -t api:lost '#{pane_current_command}'", "cat")?
+        let pane_format = "#{window_index} #{pane_id} #{pane_dead} #{pane_current_path} #{pane_start_command}"
+        let message_format = "#{?window_active,yes,no} #{==:#{session_name},api} #{b:pane_current_path}"
+        let path_format = "#{d:pane_current_path} #{b:#{pane_current_path}} #{b:?pane_index,a,b} #{t:pane_index}"
         compare_all(folder, [
             "ls",
             "list-sessions -F '#S #{session_id} #{session_windows} #{session_attached}'",
             "list-windows -t api",
             "list-windows -a",
             "list-panes -t api:7",
-            "list-panes -s -t api -F '#{window_index} #{pane_id} #{pane_dead} #{pane_current_path} #{pane_start_command} #{pane_width}x#{pane_height}'",
-            "display-message -p -t api:logs '#{?window_active,yes,no} #{==:#{session_name},api} #{b:pane_current_path} #{unknown} #I #P ##'",
+            "list-panes -s -t api -F '$pane_format #{pane_width}x#{pane_height}'",
+            "display-message -p -t api:logs '$message_format #{unknown} #I #P ##'",
+            "display-message -p -t api:folder '$path_format'",
             "kill-session -t api_two_x",
             "list-sessions -F '#{session_name}'",
             "kill-server",
@@ -120,10 +133,16 @@ test "a target finds the same session, window and pane as in tmux" {
     provide { std.sys.Host } {
         let folder = open_comparison("targets")?
         defer close_comparison(folder)
-        compare_all(folder, ["new-session -d -s api -n web cat", "new-session -d -s api-worker -n queue cat", "new-session -d -s docs -n web cat", "new-window -d -t docs -n build cat"])?
+        compare_all(folder, [
+            "new-session -d -s api -n web cat",
+            "new-session -d -s api-worker -n queue cat",
+            "new-session -d -s docs -n web cat",
+            "new-window -d -t docs -n build cat",
+        ])?
         let targets: Vec<str> = [
-            "api", "ap", "=api", "=ap", "do", "'d*'", "'*work*'", "'$1'", "'$9'", "@2", "@9", "%3", "%9", "docs:", "docs:web", "docs:1", "docs:9", "docs:=buil",
-            "docs:bu", "docs:web.0", "docs:web.1", ":build", ":.0", "web", "build", "gone", "gone:web", "docs.0", "docs.4", "''", "1", "0",
+            "api", "ap", "=api", "=ap", "do", "'d*'", "'*work*'", "'$1'", "'$9'", "@2", "@9", "%3", "%9",
+            "docs:", "docs:web", "docs:1", "docs:9", "docs:=buil", "docs:bu", "docs:web.0", "docs:web.1",
+            ":build", ":.0", "web", "build", "gone", "gone:web", "docs.0", "docs.4", "''", "1", "0",
             "'^'", "+", "':!'", "':$$'", ":+", ":-3", "'docs:{end}'", "'{last}'",
         ]
         for target in targets {
@@ -144,7 +163,11 @@ test "a screen and its history read back the same, wrapped lines and colours inc
         let screens: Vec<str> = [
             "plain\\n\\n\\nthree\\nEND",
             "1\\n2\\n3\\n4\\n5\\n6\\n7\\n8\\n9\\n10\\n11\\n12\\nEND",
-            "\\033[1;31mred\\033[0m normal \\033[4;44mblue\\033[24m x\\033[0m\\n\\033[38;5;208morange\\033[38;2;1;2;3mrgb\\033[0m\\n\\033[91;103mbright\\033[39mZ\\033[49m\\nEND",
+            std.text.join([
+                "\\033[1;31mred\\033[0m normal \\033[4;44mblue\\033[24m x\\033[0m\\n",
+                "\\033[38;5;208morange\\033[38;2;1;2;3mrgb\\033[0m\\n",
+                "\\033[91;103mbright\\033[39mZ\\033[49m\\nEND",
+            ], ""),
             "\\033[1mbold\\nstill\\033[0m\\n\\033[7mrev\\033[27moff\\033[3;9mis\\033[0m\\nEND",
             "aaaaaaaaaabbbbbbbbbbccccccccccddddddddddeeeeeeeeeeffff\\nEND",
             "wide 你好 é e\\314\\201 😀 end  \\n   \\nEND   ",
@@ -155,11 +178,14 @@ test "a screen and its history read back the same, wrapped lines and colours inc
             "\\033[1;4r\\033[4;1Ha\\nb\\nc\\nd\\ne\\nf\\033[r\\033[8;1HEND",
         ]
         for screen in screens { compare(folder, "new-window -t screens 'printf \"$screen\"; cat'")? }
+        let ranges: Vec<str> = [
+            "-p", "-pe", "-pJ", "-peJ -S -", "-p -S -5 -E 2", "-p -S -500 -E -3", "-p -S 3 -E 1", "-p -S - -E -",
+        ]
+        let cursor_format = "#{history_size} #{cursor_x},#{cursor_y} #{alternate_on}"
         for index in 1..=screens.len() {
             wait_for(folder, "capture-pane -p -t screens:$index", "END")?
-            let ranges: Vec<str> = ["-p", "-pe", "-pJ", "-peJ -S -", "-p -S -5 -E 2", "-p -S -500 -E -3", "-p -S 3 -E 1", "-p -S - -E -"]
             for range in ranges { compare(folder, "capture-pane $range -t screens:$index")? }
-            compare(folder, "display-message -p -t screens:$index '#{history_size} #{cursor_x},#{cursor_y} #{alternate_on}'")?
+            compare(folder, "display-message -p -t screens:$index '$cursor_format'")?
         }
     }
 }
@@ -170,9 +196,11 @@ test "every key arrives as the bytes tmux sends" {
         defer close_comparison(folder)
         compare(folder, "new-session -d -s keys -x 80 -y 24 'stty raw -echo; echo ready; cat -v'")?
         wait_for(folder, "capture-pane -p -t keys", "ready")?
+        let named_keys = "Enter Escape Space Tab BSpace BTab Up Down Left Right Home End PPage NPage IC DC"
+        let modified_keys = "C-a C-c C-Up S-F5 M-Up M-x C-M-x C-Space 'C-[' ^C C-1 C-/ C-? M-Enter S-Up C-S-Left"
         compare_all(folder, [
-            "send-keys -t keys 'hello world' Enter Escape Space Tab BSpace BTab Up Down Left Right Home End PPage NPage IC DC",
-            "send-keys -t keys F1 F4 F5 F12 C-a C-c C-Up S-F5 M-Up M-x C-M-x C-Space 'C-[' ^C C-1 C-/ C-? M-Enter S-Up C-S-Left",
+            "send-keys -t keys 'hello world' $named_keys",
+            "send-keys -t keys F1 F4 F5 F12 $modified_keys",
             "send-keys -t keys Nope é C-é enter UP KPEnter KP7 'a;b' M-é 'C-\\' C-_ '^' 'M-' C-aa Delete Insert",
             "send-keys -t keys -l 'Enter Up; '",
             "send-keys -t keys -l END",
@@ -192,9 +220,13 @@ test "a program that asks its terminal what it is gets tmux's answer" {
     provide { std.sys.Host } {
         let folder = open_comparison("answers")?
         defer close_comparison(folder)
-        let questions: Vec<str> = ["[c", "[>c", "[>q", "[5n", "[6n", "[18t", "[?u", "[?2026\\$$p", "[?996n", "]11;?\\007", "]4;1;?\\007"]
+        let questions: Vec<str> = [
+            "[c", "[>c", "[>q", "[5n", "[6n", "[18t", "[?u", "[?2026\\$$p", "[?996n", "]11;?\\007", "]4;1;?\\007",
+        ]
         compare(folder, "new-session -d -s answers -x 90 -y 9 cat")?
-        for question in questions { compare(folder, "new-window -t answers \"stty raw -echo; printf 'asked\\033$question\\033[5n'; cat -v\"")? }
+        for question in questions {
+            compare(folder, "new-window -t answers \"stty raw -echo; printf 'asked\\033$question\\033[5n'; cat -v\"")?
+        }
         for index in 1..=questions.len() {
             wait_for(folder, "capture-pane -p -t answers:$index", "[0n")?
             compare(folder, "capture-pane -p -t answers:$index")?
@@ -213,16 +245,25 @@ test "a dead pane keeps its last output and its exit code, and starts again when
             "new-window -t jobs 'seq 1 20; exit 0'",
             "new-window -t jobs 'kill -9 $$$$'",
         ])?
+        let exit_format = "#{pane_dead_status}|#{pane_dead_signal}|#{pane_current_command}|#{pane_current_path}"
         for index in 1..=3u64 {
             wait_for(folder, "display-message -p -t jobs:$index 'dead #{pane_dead}'", "dead 1")?
-            compare(folder, "display-message -p -t jobs:$index '#{pane_dead_status}|#{pane_dead_signal}|#{pane_current_command}|#{pane_current_path}|#{history_size}'")?
+            compare(folder, "display-message -p -t jobs:$index '$exit_format|#{history_size}'")?
             compare(folder, "capture-pane -p -S - -t jobs:$index")?
         }
         compare_all(folder, ["send-keys -t jobs:1 x", "respawn-pane -t jobs:1 'echo again; cat'"])?
         wait_for(folder, "capture-pane -p -t jobs:1", "again")?
-        compare_all(folder, ["capture-pane -p -t jobs:1", "respawn-pane -t jobs:1 cat", "respawn-pane -k -t jobs:1 'echo third; cat'"])?
+        compare_all(folder, [
+            "capture-pane -p -t jobs:1",
+            "respawn-pane -t jobs:1 cat",
+            "respawn-pane -k -t jobs:1 'echo third; cat'",
+        ])?
         wait_for(folder, "capture-pane -p -t jobs:1", "third")?
-        compare_all(folder, ["set-option -g remain-on-exit failed", "new-window -d -t jobs:8 'exit 0'", "new-window -d -t jobs:9 'exit 5'"])?
+        compare_all(folder, [
+            "set-option -g remain-on-exit failed",
+            "new-window -d -t jobs:8 'exit 0'",
+            "new-window -d -t jobs:9 'exit 5'",
+        ])?
         wait_for(folder, "display-message -p -t jobs:9 'dead #{pane_dead}'", "dead 1")?
         wait_for(folder, "list-panes -t jobs:8", "can't find window: 8")?
         compare(folder, "list-windows -t jobs -F '#{window_index} #{window_flags} #{pane_dead}'")?
@@ -281,6 +322,11 @@ test "a mistake gets tmux's own message, and ends the call there" {
             "show-window-options -w",
             "capture-pane -M",
             "display-message -p -F x y",
+            "display-message -p '#{t:l:99999999999}'",
+            "capture-pane -p -S -9223372036854775808",
+            "capture-pane -p -E 9223372036854775807",
+            "set-option -g history-limit 99999999999999999999",
+            "new-window -t jobs:2147483648 cat",
             "kill-session -t gone",
             "display-message -p one ';' display-message -p two",
             "display-message -p one ';' frobnicate",

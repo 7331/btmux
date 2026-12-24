@@ -4,12 +4,14 @@ namespace btmux
 @derive(Copy, Eq)
 struct SessionID { number: u64 }
 
+/// `last_window_ids` are the windows you were in before the current one, the latest at the end. tmux calls that
+/// one the last window.
 struct Session {
     id: SessionID,
     name: str,
     created_at_seconds: i64,
     current_window_id: WindowID,
-    earlier_window_ids: Vec<WindowID>,
+    last_window_ids: Vec<WindowID>,
     size: vt.GridSize,
     options: Options,
 }
@@ -31,16 +33,18 @@ struct Target { session_position: u64, window_position: u64, pane_position: u64 
 @derive(Copy, Eq)
 enum TargetKind { Session, Window, Pane }
 
-/// The ways to write a target: `api:web.0`, `:web`, `web.0`, `.0` and a word on its own.
+/// The ways to write a target: `api:web.0` with its session, `:web` for a window in the session you're in, `.0` for
+/// a pane in the window you're in, and `web.0` or a single word, which can also be the name of a session.
 enum TargetText {
     Current,
     InSession { session: str, window: Option<str>, pane: Option<str> },
-    WindowHere { window: str, pane: Option<str> },
-    WindowAnywhere { window: str, pane: Option<str> },
-    PaneHere(str),
-    PaneAnywhere(str),
+    WindowInCurrentSession { window: str, pane: Option<str> },
+    WindowOrSession { window: str, pane: Option<str> },
+    PaneInCurrentWindow(str),
+    PaneWindowOrSession(str),
 }
 
+/// tmux words a target it can't find in two ways, and which one depends on the command.
 enum TargetError {
     SessionNotFound(str),
     WindowNotFound(str),
@@ -48,5 +52,5 @@ enum TargetError {
     NoSuchSession(str),
     NoSuchWindow(str),
     NoSuchPane(str),
-    NothingRunning,
+    NoCurrentTarget,
 }

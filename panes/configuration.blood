@@ -1,32 +1,45 @@
 namespace btmux
 
 const FALLBACK_SHELL: str = "/bin/sh"
-const PANE_TERM: str = "tmux-256color"
 /// How much typed input may wait for a program that isn't reading.
-const MAXIMUM_WAITING_INPUT_BYTES: u64 = 1_048_576
-/// What we still read from a program that has ended, so its last lines aren't lost.
-const MAXIMUM_LAST_READS: u64 = 4_096
-/// How long a closed program gets to end by itself before we kill it.
-const CLOSING_TIME_NANOSECONDS: u64 = 2_000_000_000
+const MAXIMUM_PENDING_INPUT_BYTES: u64 = 1_048_576
+/// How often we still read from a program that has ended, so its last lines aren't lost.
+const MAXIMUM_FINAL_READS: u64 = 4_096
+/// How long a program we let go of gets to end by itself before we kill it.
+const MAXIMUM_CLOSING_NANOSECONDS: u64 = 2_000_000_000
 const CLOSING_PAUSE_MILLISECONDS: i64 = 10
+/// The lines tmux takes after capture-pane's -S and -E.
+const MINIMUM_CAPTURE_LINE: i64 = -2_147_483_648
+const MAXIMUM_CAPTURE_LINE: i64 = 32_767
+const PROCESS_FOLDER: str = "/proc"
 /// Where /proc/ID/stat holds the foreground process group, counted after the program's name.
-const FOREGROUND_GROUP_FIELD: u64 = 5
+const FOREGROUND_PROCESS_GROUP_FIELD: u64 = 5
 /// What a terminal shows for a character that can't exist.
 const REPLACEMENT_CHARACTER: u32 = 0xFFFD
 const TEXT_COLOUR_CODES: ColourCodes = ColourCodes {
-    first_colour: 30, first_bright_colour: 90, long_colour: 38, default_colour: 39,
+    first_colour: 30, first_bright_colour: 90, extended_colour: 38, default_colour: 39,
 }
 const BACKGROUND_COLOUR_CODES: ColourCodes = ColourCodes {
-    first_colour: 40, first_bright_colour: 100, long_colour: 48, default_colour: 49,
+    first_colour: 40, first_bright_colour: 100, extended_colour: 48, default_colour: 49,
 }
 /// What tmux 3.5a says it is, to the two questions a program can ask.
-const DEVICE_ANSWER: str = "\u{1b}[?1;2;4c"
-const SECOND_DEVICE_ANSWER: str = "\u{1b}[>84;0;0c"
+const DEVICE_ATTRIBUTES_REPLY: str = "\u{1b}[?1;2;4c"
+const SECONDARY_DEVICE_ATTRIBUTES_REPLY: str = "\u{1b}[>84;0;0c"
 /// Leaves the other screen, forgets modes, colours and margins, and clears everything.
 const NEW_SCREEN_CODES: str = "\u{1b}[?1049l\u{1b}[!p\u{1b}[m\u{1b}[r\u{1b}[H\u{1b}[J"
 const PLAIN_TEXT_CODES: str = "\u{1b}[m\u{1b}[r"
 /// How a program in a pane finds our server and its own pane, as TMUX and TMUX_PANE do in tmux.
 const SOCKET_VARIABLE: str = "BTMUX"
 const PANE_VARIABLE: str = "BTMUX_PANE"
+/// A real tmux started in a pane must not take our socket for its own, so these two of tmux's don't get in.
+const TMUX_SOCKET_VARIABLE: str = "TMUX"
+const TMUX_PANE_VARIABLE: str = "TMUX_PANE"
 const SHELL_VARIABLE: str = "SHELL"
 const HOME_VARIABLE: str = "HOME"
+const WORKING_FOLDER_VARIABLE: str = "PWD"
+const TERMINAL_TYPE_VARIABLE: str = "TERM"
+const TERMINAL_TYPE: str = "tmux-256color"
+/// Programs look at these two to see that they run in tmux.
+const TERMINAL_PROGRAM_VARIABLE: str = "TERM_PROGRAM"
+const TERMINAL_PROGRAM_VERSION_VARIABLE: str = "TERM_PROGRAM_VERSION"
+const TERMINAL_PROGRAM: str = "tmux"

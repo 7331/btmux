@@ -40,18 +40,18 @@ fn list_attribute_codes(style: vt.Style) -> Vec<str> {
         .Dashed => codes.push("4:5"),
         _ => {},
     }
-    // tmux 3.5a writes 53 like this, and a script may compare the two.
+    // tmux 3.5a writes the line above the text as 5:3 where terminals use 53, and a script may compare the two.
     if (style.attrs & vt.ATTR_OVERLINE) != 0 { codes.push("5:3") }
     codes
 }
 
 /// The first 16 colours have short codes of their own. The rest is written out.
 fn build_colour_code(colour: vt.PackedColor, codes: ColourCodes) -> str {
-    let is_short = (colour.raw() >> 24) == vt.COLOR_TAG_ANSI
+    let is_basic_colour = (colour.raw() >> 24) == vt.COLOR_TAG_ANSI
     match colour.to_color() {
         .Default => "${codes.default_colour}",
-        .Rgb { r, g, b } => "${codes.long_colour};2;$r;$g;$b",
-        .Indexed(number) if !is_short => "${codes.long_colour};5;$number",
+        .Rgb { r, g, b } => "${codes.extended_colour};2;$r;$g;$b",
+        .Indexed(number) if !is_basic_colour => "${codes.extended_colour};5;$number",
         .Indexed(number) if number < 8 => "${codes.first_colour + number.to_u64()}",
         .Indexed(number) => "${codes.first_bright_colour + number.to_u64() - 8}",
     }

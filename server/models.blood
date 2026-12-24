@@ -3,7 +3,7 @@ namespace btmux
 /// Everything the server knows. One loop owns it, so nothing needs a lock.
 struct Server {
     socket_path: str,
-    process_number: u32,
+    process_id: u32,
     sessions: Vec<Session>,
     windows: Vec<Window>,
     panes: Vec<Pane>,
@@ -17,19 +17,19 @@ struct Server {
     is_stopping: bool,
 }
 
-/// One btmux call that is waiting for its answer.
+/// One btmux call that is waiting for its response.
 struct Client {
     number: u64,
     socket: std.os.Fd,
-    received: std.bytes.Bytes,
-    answer: std.bytes.Bytes,
+    request: std.bytes.Bytes,
+    response: std.bytes.Bytes,
     sent_bytes: u64,
     state: ClientState,
 }
 
 @derive(Copy, Eq)
-enum ClientState { Asking, Listening, Finished }
+enum ClientState { ReceivingRequest, SendingResponse, Finished }
 
 /// What a ready descriptor belongs to.
 @derive(Copy, Eq)
-enum Source { Listener, Client(u64), Pane(u64) }
+enum EventSource { Listener, Client(u64), Pane(PaneID) }

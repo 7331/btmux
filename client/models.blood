@@ -13,8 +13,11 @@ struct CommandBody {
 @derive(std.Json)
 struct CommandResponse { output: str, error: str }
 
-/// The flags in front of the command: which server to talk to.
-struct ClientOptions { socket_path: str, arguments: Vec<str> }
+/// The flags in front of the command say which server to talk to: -S gives the socket's path, and -L its name in
+/// your socket folder.
+struct ClientOptions { socket_path: Option<str>, socket_name: Option<str>, arguments: Vec<str> }
+
+enum ClientFlags { ShowVersion, Run(ClientOptions) }
 
 /// What stops a call before the server has it.
 enum ClientError {
@@ -27,7 +30,5 @@ enum ClientError {
     NotConnected { socket_path: str, error_code: i32 },
     ServerNotStarted(str),
     ConnectionLost,
-    ConfigurationFile(str),
+    ConfigurationFileNotSupported(str),
 }
-
-enum ClientFlags { ShowVersion, Run(ClientOptions) }

@@ -3,7 +3,7 @@ namespace btmux
 @derive(Copy, Eq)
 enum CommandKind {
     CapturePane, DisplayMessage, HasSession, KillServer, KillSession, ListPanes, ListSessions, ListWindows,
-    NewSession, NewWindow, RespawnPane, SendKeys, SetOption, ShowOptions,
+    NewSession, NewWindow, RespawnPane, SendKeys, SetOption, ShowOptions, ShowWindowOptions,
 }
 
 /// What a command takes. In `tmux_flags` a : follows each flag that needs a value. `supported_flags` are the ones
@@ -18,7 +18,7 @@ struct CommandSpecification {
 }
 
 /// One command as you typed it, split into its flags and the words after them.
-struct Command { name: str, kind: CommandKind, flags: Vec<CommandFlag>, words: Vec<str>, caller: Caller }
+struct Command { kind: CommandKind, flags: Vec<CommandFlag>, words: Vec<str>, caller: Caller }
 
 struct CommandFlag { letter: u8, value: str }
 
@@ -28,20 +28,20 @@ struct Caller { working_folder: str, pane_id: Option<PaneID> }
 enum CommandError {
     NotKnown(str),
     Ambiguous { name: str, choices: Vec<str> },
-    NotHereYet(str),
-    FlagNotKnown { command: str, letter: str },
-    FlagNotHereYet { command: str, letter: str },
-    FlagNeedsValue { command: str, letter: str },
-    TooFewWords { command: str, minimum_words: u64 },
-    TooManyWords { command: str, maximum_words: u64 },
-    TwoFormats,
-    SizeNotValid { side: SizeSide, problem: SizeProblem },
-    AttachNotHereYet,
-    PasteBufferNotHereYet,
+    NotSupported(str),
+    FlagNotKnown { command_name: str, letter: str },
+    FlagNotSupported { command_name: str, letter: str },
+    FlagNeedsValue { command_name: str, letter: str },
+    TooFewWords { command_name: str, minimum_words: u64 },
+    TooManyWords { command_name: str, maximum_words: u64 },
+    FormatGivenTwice,
+    SizeNotValid { dimension: Dimension, problem: SizeProblem },
+    AttachNotSupported,
+    PasteBufferNotSupported,
 }
 
 @derive(Copy)
-enum SizeSide { Width, Height }
+enum Dimension { Width, Height }
 
 @derive(Copy)
 enum SizeProblem { NotNumber, TooSmall, TooLarge }

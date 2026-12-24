@@ -1,6 +1,7 @@
 namespace btmux
 
-/// The bytes a terminal sends for a key. The middle and the end stand apart, because Shift, Alt and Ctrl go in between.
+/// The bytes a terminal sends for a key, after the escape. The start and the end stand apart, because Shift, Alt and
+/// Ctrl go in between.
 struct KeyCode { names: Vec<str>, start: str, end: str }
 
 @derive(Copy)

@@ -3,12 +3,13 @@ namespace btmux
 fn run_list_panes(server: Server, command: Command) -> str needs { std.sys.Host } fails { TargetError, FormatError } {
     if command.has_flag('a') {
         let format = command.find_value('F') ?? "$PANE_SESSION_FORMAT$PANE_WINDOW_FORMAT$PANE_LIST_FORMAT"
-        return list_windows(server, fetch_every_window_position(server), format)?
+        return list_windows(server, fetch_all_window_positions(server), format)?
     }
     if command.has_flag('s') {
         let target = find_target(server, command, .Session)?
-        let windows = fetch_window_positions(server, server.sessions[target.session_position].id)
-        return list_windows(server, windows, command.find_value('F') ?? "$PANE_WINDOW_FORMAT$PANE_LIST_FORMAT")?
+        let window_positions = fetch_window_positions(server, server.sessions[target.session_position].id)
+        let format = command.find_value('F') ?? "$PANE_WINDOW_FORMAT$PANE_LIST_FORMAT"
+        return list_windows(server, window_positions, format)?
     }
     let target = find_target(server, command, .Window)?
     expand_lines(server, [.Some(target)], command.find_value('F') ?? PANE_LIST_FORMAT.clone())?
@@ -17,7 +18,7 @@ fn run_list_panes(server: Server, command: Command) -> str needs { std.sys.Host 
 fn run_capture_pane(mut server: Server, command: Command) -> str fails { CommandError, TargetError } {
     let target = find_target(server, command, .Pane)?
     // Without -p tmux fills a paste buffer, and btmux has none.
-    if !command.has_flag('p') { fail CommandError.PasteBufferNotHereYet }
+    if !command.has_flag('p') { fail CommandError.PasteBufferNotSupported }
     let body = PaneCaptureBody {
         start: read_capture_edge(command.find_value('S')),
         end: read_capture_edge(command.find_value('E')),
@@ -27,10 +28,12 @@ fn run_capture_pane(mut server: Server, command: Command) -> str fails { Command
     capture_pane(mut server.panes[target.pane_position], body)
 }
 
+/// tmux takes a number it can't read, or one out of its range, as if you gave none, and so do we.
 fn read_capture_edge(text: Option<str>) -> CaptureEdge {
     let .Some(edge_text) = text else { return .NotSet }
     if edge_text == "-" { return .Furthest }
     let number = std.num.parse_i64(edge_text) catch { std.Malformed { .. } | std.Overflow { .. } => return .NotSet }
+    if number < MINIMUM_CAPTURE_LINE || number > MAXIMUM_CAPTURE_LINE { return .NotSet }
     .Line(number)
 }
 
@@ -62,8 +65,8 @@ fn run_respawn_pane(mut server: Server, command: Command) -> str
 /// With -p it prints. Without it tmux shows the text to whoever is attached, and here nobody is.
 fn run_display_message(server: Server, command: Command) -> str
     needs { std.sys.Host } fails { CommandError, FormatError } {
-    let target = find_shown_target(server, command)
-    if command.has_flag('F') && !command.words.is_empty() { fail CommandError.TwoFormats }
+    let target = find_display_target(server, command)
+    if command.has_flag('F') && !command.words.is_empty() { fail CommandError.FormatGivenTwice }
     let format = command.words.get_cloned(0) ?? command.find_value('F') ?? MESSAGE_FORMAT.clone()
     let message = expand_format(server, target, write_date(format, std.sys.Clock.wall())?)?
     if command.has_flag('p') { "$message\n" } else { "" }

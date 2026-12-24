@@ -4,8 +4,9 @@ namespace btmux
 // everybody else, the server stays behind after its last session.
 
 const AGENT_COUNT: u64 = 30
-/// Typed twenty times, this is more than a program that stopped reading may have waiting.
+/// Sent this many times, the long input is more than a program that stopped reading may have pending.
 const LONG_INPUT: str = "\"$$(head -c 60000 /dev/zero | tr '\\0' x)\""
+const LONG_INPUT_SENDS: u64 = 20
 
 fn run_btmux(folder: str, call: str) -> std.sys.Output needs { std.sys.Host } fails { std.sys.IoError } {
     let outputs = std.sys.run_batch([build_test_command(folder, "$BTMUX_PROGRAM $call")], 1)?
@@ -34,10 +35,10 @@ test "a program that stops reading, a flood of output and a rubbish request hold
         defer close_comparison(folder)
         assert run_btmux(folder, "new-session -d -s stuck 'stty raw -echo; echo ready; sleep 100'")?.stderr == ""
         assert run_btmux(folder, "new-session -d -s flood 'yes a long line of output'")?.stderr == ""
-        for _ in 0..20u64 { let _ = run_btmux(folder, "send-keys -t stuck -l $LONG_INPUT")? }
-        let answer = run_btmux(folder, "send-keys -t stuck -l $LONG_INPUT")?
-        assert answer.stderr == "the program in this pane isn't reading its input\n"
-        let socket_path = "${folder}/btmux-${std.os.current_euid() ?? 0}/compare"
+        for _ in 0..LONG_INPUT_SENDS { let _ = run_btmux(folder, "send-keys -t stuck -l $LONG_INPUT")? }
+        let one_send_too_many = run_btmux(folder, "send-keys -t stuck -l $LONG_INPUT")?
+        assert one_send_too_many.stderr == "the program in this pane isn't reading its input\n"
+        let socket_path = run_btmux(folder, "display-message -p '#{socket_path}'")?.stdout.trim()
         let half_a_request = std.os.unix_connect(socket_path)?
         defer std.os.close_quiet(move half_a_request)
         std.os.send_all(half_a_request, [0, 0, 0, 200, 1])?
@@ -49,6 +50,6 @@ test "a program that stops reading, a flood of output and a rubbish request hold
         for _ in 0..WAIT_ATTEMPTS {
             if run_btmux(folder, "list-sessions")?.stderr.starts_with("no server running") { return }
         }
-        fail TestError.AnswersDiffer
+        fail TestError.ServerStillRunning
     }
 }

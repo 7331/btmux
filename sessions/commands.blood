@@ -2,7 +2,7 @@ namespace btmux
 
 fn run_new_session(mut server: Server, command: Command) -> str
     needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { CommandError, SessionError, PaneError } {
-    if !command.has_flag('d') { fail CommandError.AttachNotHereYet }
+    if !command.has_flag('d') { fail CommandError.AttachNotSupported }
     let body = SessionCreateBody {
         session_name: command.find_value('s'),
         window_name: command.find_value('n'),
@@ -17,12 +17,12 @@ fn run_new_session(mut server: Server, command: Command) -> str
 }
 
 /// `-` asks for the size of your terminal, and without attaching that's the default.
-fn read_size(side: SizeSide, text: Option<str>, default_size: u64) -> u64 fails { CommandError } {
+fn read_size(dimension: Dimension, text: Option<str>, default_size: u64) -> u64 fails { CommandError } {
     let size_text = text.clone() ?? "-"
     if size_text == "-" { return default_size }
-    let size = parse_number(size_text) ?? fail CommandError.SizeNotValid { side, problem: .NotNumber }
-    if size == 0 { fail CommandError.SizeNotValid { side, problem: .TooSmall } }
-    if size > MAXIMUM_SIZE_CELLS { fail CommandError.SizeNotValid { side, problem: .TooLarge } }
+    let size = parse_number(size_text) ?? fail CommandError.SizeNotValid { dimension, problem: .NotNumber }
+    if size == 0 { fail CommandError.SizeNotValid { dimension, problem: .TooSmall } }
+    if size > MAXIMUM_SIZE_CELLS { fail CommandError.SizeNotValid { dimension, problem: .TooLarge } }
     size
 }
 
@@ -34,7 +34,7 @@ fn run_has_session(server: Server, command: Command) -> str fails { TargetError 
 fn run_list_sessions(server: Server, command: Command) -> str needs { std.sys.Host } fails { FormatError } {
     let format = command.find_value('F') ?? SESSION_LIST_FORMAT.clone()
     let targets: Vec<Option<Target>> = [
-        find_session_target(server, position) for position in fetch_session_positions_by_name(server)
+        find_session_target(server, position) for position in fetch_session_positions_sorted_by_name(server)
     ]
     expand_lines(server, targets, format)?
 }

@@ -16,9 +16,9 @@ struct Window {
 
 struct WindowCreateBody { index: u64, name: Option<str>, pane: PaneCreateBody }
 
-/// Where a new window goes. Without an index it takes the first free one.
+/// Where new-window's -t points. Without an index the window takes the first free one.
 @derive(Copy)
-struct NewWindowDestination { session_position: u64, index: Option<u64> }
+struct NewWindowTarget { session_position: u64, index: Option<u64> }
 
 @derive(Copy)
 enum WindowError { IndexTaken(u64) }

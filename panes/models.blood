@@ -12,16 +12,18 @@ struct PaneCreateBody { session_id: SessionID, program: ProgramBody, size: vt.Gr
 @derive(Copy)
 struct ProgramStart { pane_id: PaneID, session_id: SessionID, size: vt.GridSize }
 
+/// `pending_input` is what you typed and the program hasn't read yet. `has_new_output` says that it printed since
+/// we last looked at the window's name.
 struct Pane {
     id: PaneID,
     program: ProgramBody,
-    process_number: u32,
+    process_id: u32,
     terminal_path: str,
     screen: vt.Terminal,
     history_limit_lines: u64,
-    waiting_input: std.bytes.Bytes,
+    pending_input: std.bytes.Bytes,
     state: PaneState,
-    has_printed: bool,
+    has_new_output: bool,
     options: Options,
 }
 
@@ -35,15 +37,17 @@ struct PaneExit { status: pty.ExitStatus, died_at_seconds: i64 }
 struct PaneProgram { pane_id: PaneID, terminal: pty.Pty, watch: PaneWatch }
 
 /// A program we let go of. It gets a moment to end by itself.
-struct ClosingProgram { program: PaneProgram, closing_since_nanoseconds: u64 }
+struct ClosingProgram { program: PaneProgram, released_at_nanoseconds: u64 }
 
+/// What we ask the poller to tell us about a program's terminal.
 @derive(Copy, Eq)
 enum PaneWatch { Nothing, Reading, ReadingAndWriting }
 
 @derive(Copy)
 struct PaneCaptureBody { start: CaptureEdge, end: CaptureEdge, wrapped_lines: WrappedLines, colours: Colours }
 
-/// Line 0 is the top of the screen, and numbers below 0 are in the history.
+/// Line 0 is the top of the screen, and numbers below 0 are in the history. `Furthest` is the - of `-S -`: the
+/// oldest line for a start, the bottom of the screen for an end.
 @derive(Copy)
 enum CaptureEdge { NotSet, Furthest, Line(i64) }
 
@@ -57,7 +61,7 @@ enum PaneError { NotStarted(str), StillActive(str), InputFull, NotInMode }
 
 /// Where the codes for text and for its background start.
 @derive(Copy)
-struct ColourCodes { first_colour: u64, first_bright_colour: u64, long_colour: u64, default_colour: u64 }
+struct ColourCodes { first_colour: u64, first_bright_colour: u64, extended_colour: u64, default_colour: u64 }
 
 @derive(Copy, Eq)
 enum RespawnMode { OnlyWhenDead, ReplaceRunning }

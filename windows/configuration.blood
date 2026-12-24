@@ -1,5 +1,6 @@
 namespace btmux
 
-/// How long a window keeps its name at least, so it doesn't flicker while a script runs one program after another.
-const NAME_PAUSE_NANOSECONDS: u64 = 500_000_000
-const DEAD_NAME_ENDING: str = "[dead]"
+/// How long a window keeps a name at least, so it doesn't flicker while a script runs one program after another.
+const MINIMUM_RENAME_INTERVAL_NANOSECONDS: u64 = 500_000_000
+const DEAD_WINDOW_NAME_SUFFIX: str = "[dead]"
+const MAXIMUM_WINDOW_INDEX: u64 = 2_147_483_647

@@ -159,7 +159,7 @@ fn list_command_specifications() -> Vec<CommandSpecification> {
             supported_flags: "gpqtvw", minimum_words: 0, maximum_words: .Some(1),
         },
         CommandSpecification {
-            name: "show-window-options", kind: .ShowOptions, tmux_flags: "gt:v",
+            name: "show-window-options", kind: .ShowWindowOptions, tmux_flags: "gt:v",
             supported_flags: "gtv", minimum_words: 0, maximum_words: .Some(1),
         },
     ]

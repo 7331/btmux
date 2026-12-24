@@ -37,12 +37,14 @@ fn find_erase_end(printed: [u8], position: u64) -> u64 {
     }
 }
 
-/// Programs ask their terminal what it is and what it can do. They get tmux's answer, or none where tmux gives none.
-fn translate_answer(answer: str) -> Option<str> {
-    if answer.starts_with("\u{1b}[?") && answer.ends_with("c") { return .Some(DEVICE_ANSWER.clone()) }
-    if answer.starts_with("\u{1b}[>") && answer.ends_with("c") { return .Some(SECOND_DEVICE_ANSWER.clone()) }
-    if answer.starts_with("\u{1b}P>|") { return .Some("\u{1b}P>|tmux $TMUX_VERSION\u{1b}\\") }
-    if !answer.starts_with("\u{1b}[") || answer.contains("?") { return .None }
+/// Programs ask their terminal what it is and what it can do. They get tmux's reply, or none where tmux gives none.
+fn translate_reply(reply: str) -> Option<str> {
+    if reply.starts_with("\u{1b}[?") && reply.ends_with("c") { return .Some(DEVICE_ATTRIBUTES_REPLY.clone()) }
+    if reply.starts_with("\u{1b}[>") && reply.ends_with("c") {
+        return .Some(SECONDARY_DEVICE_ATTRIBUTES_REPLY.clone())
+    }
+    if reply.starts_with("\u{1b}P>|") { return .Some("\u{1b}P>|tmux $TMUX_VERSION\u{1b}\\") }
+    if !reply.starts_with("\u{1b}[") || reply.contains("?") { return .None }
     // What is left are the cursor's place (R), the size (t) and "all is well" (n).
-    if ["R", "t", "n"].any({ ending => answer.ends_with(ending) }) { .Some(answer.clone()) } else { .None }
+    if ["R", "t", "n"].any({ ending => reply.ends_with(ending) }) { .Some(reply.clone()) } else { .None }
 }

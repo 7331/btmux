@@ -1,10 +1,11 @@
-#!/bin/sh
+#!/bin/bash
 # Everything that has to pass before a change is done. Leaves the program in build/.
-set -eu
+set -euo pipefail
 cd "$(dirname "$0")"
-# The tests compare btmux with the real thing, so they need the version it copies.
-if [ "$(tmux -V)" != "tmux 3.5a" ]; then
-    echo "check.sh needs tmux 3.5a, and this machine has: $(tmux -V)" >&2
+# The tests run every command through the real tmux as well, so they need the version btmux copies.
+tmux_version="$(tmux -V)"
+if [ "$tmux_version" != "tmux 3.5a" ]; then
+    echo "check.sh needs tmux 3.5a, and this machine has $tmux_version" >&2
     exit 1
 fi
 # The PTY package has a little C in it, and Blood only takes a clang from the system folders.

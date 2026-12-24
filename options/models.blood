@@ -3,7 +3,8 @@ namespace btmux
 @derive(Copy, Eq)
 enum OptionName { AutomaticRename, HistoryLimit, RemainOnExit }
 
-/// What is set in one place. Anything left out comes from the place above it.
+/// What is set on one session, window or pane, or for the whole server. Anything left out comes from the level
+/// above it.
 @derive(Copy)
 struct Options {
     automatic_rename: Option<bool>,
@@ -15,14 +16,15 @@ struct Options {
 @derive(Copy, Eq)
 enum RemainOnExit { On, Off, Failed }
 
-/// Where options are kept: for everybody, or at one session, window or pane, by its position in the server's lists.
+/// Where options are kept: for the whole server, or on one session, window or pane, by its position in the server's
+/// lists.
 @derive(Copy)
 enum OptionScope { Global, Session(u64), Window(u64), Pane(u64) }
 
 enum OptionError {
     NotKnown(str),
     ValueNotKnown(str),
-    ValueNotFlag(str),
+    ValueNotSwitch(str),
     ValueNotNumber(str),
     ValueTooLarge(str),
     ValueMissing,

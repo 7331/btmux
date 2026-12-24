@@ -22,8 +22,8 @@ fn split_commands(arguments: Vec<str>) -> Vec<Vec<str>> {
 }
 
 fn parse_command(words: Vec<str>, caller: Caller) -> Command fails { CommandError } {
-    let specification = find_specification(find_command_name(words[0])?)?
-    let command = specification.name.clone()
+    let specification = find_command_specification(find_command_name(words[0])?)?
+    let command_name = specification.name.clone()
     let flags: Vec<CommandFlag> = []
     let position: u64 = 1
     while position < words.len() && words[position].starts_with("-") && words[position] != "-" {
@@ -31,17 +31,17 @@ fn parse_command(words: Vec<str>, caller: Caller) -> Command fails { CommandErro
         position += 1
         if word == "--" { break }
         let .Some(letter) = read_flag_word(specification, word, mut flags)? else { continue }
-        let value = words.get_cloned(position) ?? fail CommandError.FlagNeedsValue { command, letter }
+        let value = words.get_cloned(position) ?? fail CommandError.FlagNeedsValue { command_name, letter }
         position += 1
         flags.push(CommandFlag { letter: letter.byte(0), value })
     }
     let rest = words.slice(position, words.len())
     let minimum_words = specification.minimum_words
-    if rest.len() < minimum_words { fail CommandError.TooFewWords { command, minimum_words } }
+    if rest.len() < minimum_words { fail CommandError.TooFewWords { command_name, minimum_words } }
     if specification.maximum_words is .Some(maximum_words) && rest.len() > maximum_words {
-        fail CommandError.TooManyWords { command, maximum_words }
+        fail CommandError.TooManyWords { command_name, maximum_words }
     }
-    Command { name: command, kind: specification.kind, flags, words: rest, caller: caller.clone() }
+    Command { kind: specification.kind, flags, words: rest, caller: caller.clone() }
 }
 
 /// Reads the flags in one word, such as -dP or -tapi. A last flag whose value is the next word is given back.
@@ -51,7 +51,7 @@ fn read_flag_word(specification: CommandSpecification, word: str, mut flags: Vec
     while position < word.len() {
         let letter = read_character(word, position)
         position += letter.len()
-        if !takes_value(specification, letter)? {
+        if !flag_takes_value(specification, letter)? {
             flags.push(CommandFlag { letter: letter.byte(0), value: "" })
             continue
         }
@@ -62,6 +62,7 @@ fn read_flag_word(specification: CommandSpecification, word: str, mut flags: Vec
     .None
 }
 
+/// You can type any character as a flag, such as é, and the message about it has to show all of its bytes.
 fn read_character(text: str, start: u64) -> str {
     let end = start + 1
     while end < text.len() && !text.is_char_boundary(end) { end += 1 }
@@ -69,13 +70,13 @@ fn read_character(text: str, start: u64) -> str {
 }
 
 /// Whether tmux wants a value after this flag. A flag that tmux or btmux doesn't have ends the call.
-fn takes_value(specification: CommandSpecification, letter: str) -> bool fails { CommandError } {
-    let command = specification.name.clone()
+fn flag_takes_value(specification: CommandSpecification, letter: str) -> bool fails { CommandError } {
+    let command_name = specification.name.clone()
     if letter == ":" || !specification.tmux_flags.contains(letter) {
-        fail CommandError.FlagNotKnown { command, letter: letter.clone() }
+        fail CommandError.FlagNotKnown { command_name, letter: letter.clone() }
     }
     if !specification.supported_flags.contains(letter) {
-        fail CommandError.FlagNotHereYet { command, letter: letter.clone() }
+        fail CommandError.FlagNotSupported { command_name, letter: letter.clone() }
     }
     specification.tmux_flags.contains("$letter:")
 }
@@ -93,15 +94,15 @@ fn find_command_name(text: str) -> str fails { CommandError } {
     choices[0].clone()
 }
 
-fn find_specification(name: str) -> CommandSpecification fails { CommandError } {
+fn find_command_specification(name: str) -> CommandSpecification fails { CommandError } {
     for specification in list_command_specifications() {
         if specification.name == name { return specification.clone() }
     }
-    fail CommandError.NotHereYet(name.clone())
+    fail CommandError.NotSupported(name.clone())
 }
 
 /// Whether this call may start the server when there is none.
-fn starts_server(arguments: Vec<str>) -> bool {
+fn can_start_server(arguments: Vec<str>) -> bool {
     if arguments.is_empty() { return true }
     (try find_command_name(arguments[0])).ok() == .Some(DEFAULT_COMMAND)
 }
@@ -110,9 +111,9 @@ fn Command.has_flag(command: Command, letter: u8) -> bool { command.flags.any({ 
 
 /// What you wrote after a flag. When it's there twice, the last one counts, as in tmux.
 fn Command.find_value(command: Command, letter: u8) -> Option<str> {
-    let found: Option<str> = .None
-    for flag in command.flags { if flag.letter == letter { found = .Some(flag.value.clone()) } }
-    found
+    let last_value: Option<str> = .None
+    for flag in command.flags { if flag.letter == letter { last_value = .Some(flag.value.clone()) } }
+    last_value
 }
 
 fn read_program(command: Command) -> ProgramBody {

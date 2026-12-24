@@ -6,9 +6,9 @@
 
 </div>
 
-Start a program in the background, type into it, read its screen, and see whether it's still alive. btmux takes the
-same commands and flags as tmux 3.5a and gives the same output, messages and exit codes, so a script written for
-tmux works as it is.
+Start a program in the background, type into it, read its screen, and see whether it's still alive. btmux copies
+tmux 3.5a: the commands below take the same flags and give the same output, messages and exit codes, so a tmux
+script that sticks to them works as it is.
 
 ```sh
 btmux new-session -d -s api 'npm run dev'
@@ -27,12 +27,21 @@ btmux list-panes -a -F '#{session_name} #{pane_current_command} #{pane_dead}'
 | `send-keys` | `-t -l` |
 | `capture-pane` | `-p -t -S -E -J -e` |
 | `display-message` | `-p -t -F` |
-| `list-sessions`, `list-windows`, `list-panes` | `-F`, `-t`, `-a`, `-s` |
-| `has-session`, `kill-session`, `kill-server` | `-t` |
-| `set-option`, `show-options` | `-g -w -p -t -u -v -q` |
+| `list-sessions` | `-F` |
+| `list-windows` | `-a -t -F` |
+| `list-panes` | `-a -s -t -F` |
+| `has-session`, `kill-session` | `-t` |
+| `kill-server` | |
+| `set-option` | `-g -w -p -t -u -q` |
+| `show-options` | `-g -w -p -t -v -q` |
+| `set-window-option` | `-g -t -u -q` |
+| `show-window-options` | `-g -t -v` |
 
 The options are `remain-on-exit`, `history-limit` and `automatic-rename`. Short names (`ls`, `neww`) and beginnings
-(`list-p`) work too. A tmux command or flag that isn't here ends with an error that names it.
+(`list-p`) work too, and so do several commands in one call with `;` between them. A tmux command or flag that isn't
+here ends with an error that names it.
+
+Before the command, `-L` and `-S` choose the socket and `-V` prints the version.
 
 ## What's different from tmux
 
@@ -42,12 +51,13 @@ The options are `remain-on-exit`, `history-limit` and `automatic-rename`. Short 
 - A pane keeps 50,000 lines of history instead of 2,000.
 - It doesn't read `~/.tmux.conf`.
 
-## Build it
+## Run it
 
 You need Linux, Blood 0.0.22 and clang 19.
 
 ```sh
 mkdir -p build && BLOOD_CC=/usr/bin/clang-19 blood build btmux.main -o build/btmux
+build/btmux new-session -d -s api 'npm run dev'
 ```
 
 ## Code
@@ -65,5 +75,7 @@ formats/       #{session_name} and everything else in -F
 options/       the three options and where they are kept
 ```
 
-`./check.sh` checks, builds and tests everything. The tests run the same commands through the real tmux 3.5a and
-through btmux, and expect the same answer.
+Each folder keeps its fixed values in `configuration.blood` and its types in `models.blood`.
+
+`./check.sh` checks, lints, builds and tests everything. It needs tmux 3.5a, because the tests run the same commands
+through the real tmux and through btmux and expect the same answer.

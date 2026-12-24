@@ -1,5 +1,6 @@
 namespace btmux
 
+/// What -V prints. A client only talks to a server of its own version.
 const BTMUX_VERSION: str = "0.1.0"
 /// The tmux whose output and exit codes we copy.
 const TMUX_VERSION: str = "3.5a"

@@ -1,6 +1,7 @@
 namespace btmux
 
-fn name_short_variable(letter: u8) -> Option<str> {
+/// tmux has one-letter aliases for the variables people use most: #S is #{session_name}.
+fn expand_variable_alias(letter: u8) -> Option<str> {
     match letter {
         'D' => .Some("pane_id"),
         'F' => .Some("window_flags"),
@@ -17,17 +18,17 @@ fn name_short_variable(letter: u8) -> Option<str> {
 /// Reads one variable from the pane, window and session you point at. An option's name works as well.
 fn find_variable(server: Server, target: Option<Target>, name: str) -> Option<str> needs { std.sys.Host } {
     match name {
-        "pid" => return .Some("${server.process_number}"),
+        "pid" => return .Some("${server.process_id}"),
         "socket_path" => return .Some(server.socket_path.clone()),
         "version" => return .Some(TMUX_VERSION.clone()),
         "host" => return .Some(fetch_host_name()),
         _ => {},
     }
-    let found = target?
-    let value = find_session_variable(server, found, name)
-        ?? find_window_variable(server, found, name)
-        ?? find_pane_variable(server, found, name)
-        ?? find_option_variable(server, found, name)?
+    let known_target = target?
+    let value = find_session_variable(server, known_target, name)
+        ?? find_window_variable(server, known_target, name)
+        ?? find_pane_variable(server, known_target, name)
+        ?? find_option_variable(server, known_target, name)?
     .Some(value)
 }
 
@@ -63,12 +64,12 @@ fn find_window_variable(server: Server, target: Target, name: str) -> Option<str
 
 fn find_pane_variable(server: Server, target: Target, name: str) -> Option<str> needs { std.sys.Host } {
     let pane = server.panes[target.pane_position]
-    let exit: Option<PaneExit> = match pane.state { .Running => .None, .Dead(ended) => .Some(ended) }
+    let exit: Option<PaneExit> = match pane.state { .Running => .None, .Dead(pane_exit) => .Some(pane_exit) }
     match name {
         "pane_id" => .Some("%${pane.id.number}"),
         "pane_index" => .Some("0"),
         "pane_active" => .Some("1"),
-        "pane_pid" => .Some("${pane.process_number}"),
+        "pane_pid" => .Some("${pane.process_id}"),
         "pane_tty" => .Some(pane.terminal_path.clone()),
         "pane_width" => .Some("${pane.screen.cols()}"),
         "pane_height" => .Some("${pane.screen.rows()}"),
@@ -82,7 +83,7 @@ fn find_pane_variable(server: Server, target: Target, name: str) -> Option<str> 
         "pane_dead_status" => .Some(show_number(exit?.status.code())),
         "pane_dead_signal" => .Some(show_number(exit?.status.signal())),
         "pane_dead_time" => .Some("${exit?.died_at_seconds}"),
-        "history_size" => .Some("${count_history(pane)}"),
+        "history_size" => .Some("${count_history_lines(pane)}"),
         "history_limit" => .Some("${pane.history_limit_lines}"),
         "history_bytes" => .Some("${pane.screen.allocated_cell_bytes()}"),
         "alternate_on" => .Some(show_flag(pane.screen.is_alt_screen())),
@@ -107,4 +108,4 @@ fn show_flag(is_set: bool) -> str { if is_set { "1" } else { "0" } }
 
 fn show_number(number: Option<u32>) -> str { if number is .Some(value) { "$value" } else { "" } }
 
-fn fetch_host_name() -> str needs { std.sys.Fs } { (std.sys.Fs.read_text(HOST_NAME_FILE) ?? "").trim() }
+fn fetch_host_name() -> str needs { std.sys.Env } { std.sys.Env.hostname() ?? "" }

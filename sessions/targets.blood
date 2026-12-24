@@ -2,112 +2,117 @@ namespace btmux
 
 /// Finds what -t means, in the order tmux looks. Without -t it's the pane you call from, or else the newest session.
 fn find_target(server: Server, command: Command, kind: TargetKind) -> Target fails { TargetError } {
-    let current = find_current_target(server, command.caller)
-    let .Some(text) = command.find_value('t') else { return current ?? fail TargetError.NothingRunning }
+    let current_target = find_current_target(server, command.caller)
+    let .Some(text) = command.find_value('t') else { return current_target ?? fail TargetError.NoCurrentTarget }
     match split_target(text, kind) {
-        .Current => current ?? fail TargetError.NothingRunning,
+        .Current => current_target ?? fail TargetError.NoCurrentTarget,
         .InSession { session, window, pane } => {
             let session_position = find_target_session_position(server, session)
-                ?? fail TargetError.SessionNotFound(drop_exact_mark(session))
+                ?? fail TargetError.SessionNotFound(strip_exact_match_prefix(session))
             let window_position = match window {
                 .Some(window_text) => find_target_window_position(server, session_position, window_text)
-                    ?? fail TargetError.WindowNotFound(drop_exact_mark(window_text)),
-                .None => find_current_window_position(server, session_position) ?? fail TargetError.NothingRunning,
+                    ?? fail TargetError.WindowNotFound(strip_exact_match_prefix(window_text)),
+                .None => find_current_window_position(server, session_position) ?? fail TargetError.NoCurrentTarget,
             }
-            find_asked_pane(server, window_position, pane)?
+            find_target_in_window(server, window_position, pane)?
         },
-        .WindowHere { window, pane } => {
-            let window_position = find_window_position_here(server, current, window)
-                ?? fail TargetError.WindowNotFound(drop_exact_mark(window))
-            find_asked_pane(server, window_position, pane)?
+        .WindowInCurrentSession { window, pane } => {
+            let window_position = find_window_position_in_current_session(server, current_target, window)
+                ?? fail TargetError.WindowNotFound(strip_exact_match_prefix(window))
+            find_target_in_window(server, window_position, pane)?
         },
-        .WindowAnywhere { window, pane } => {
-            let window_position = find_window_position_anywhere(server, current, window)
-                ?? fail TargetError.WindowNotFound(drop_exact_mark(window))
-            find_asked_pane(server, window_position, pane)?
+        .WindowOrSession { window, pane } => {
+            let window_position = find_window_position_by_window_or_session(server, current_target, window)
+                ?? fail TargetError.WindowNotFound(strip_exact_match_prefix(window))
+            find_target_in_window(server, window_position, pane)?
         },
-        .PaneHere(pane) => find_pane_here(server, current, pane) ?? fail TargetError.PaneNotFound(pane.clone()),
-        .PaneAnywhere(pane) => find_pane_anywhere(server, current, pane) ?? fail TargetError.PaneNotFound(pane.clone()),
+        .PaneInCurrentWindow(pane) => {
+            find_pane_in_current_window(server, current_target, pane) ?? fail TargetError.PaneNotFound(pane.clone())
+        },
+        .PaneWindowOrSession(pane) => {
+            find_pane_by_pane_window_or_session(server, current_target, pane)
+                ?? fail TargetError.PaneNotFound(pane.clone())
+        },
     }
 }
 
-fn find_asked_pane(server: Server, window_position: u64, pane: Option<str>) -> Target fails { TargetError } {
-    let .Some(text) = pane else {
-        return find_window_target(server, window_position) ?? fail TargetError.NothingRunning
+fn find_target_in_window(server: Server, window_position: u64, pane: Option<str>) -> Target fails { TargetError } {
+    let .Some(pane_text) = pane else {
+        return find_window_target(server, window_position) ?? fail TargetError.NoCurrentTarget
     }
-    find_pane_in_window(server, window_position, text) ?? fail TargetError.PaneNotFound(text.clone())
+    find_pane_in_window(server, window_position, pane_text) ?? fail TargetError.PaneNotFound(pane_text.clone())
 }
 
 /// display-message never fails on a target. It shows what it could find: `docs:9` without a window 9 shows the
 /// window you'd see in docs, and a name nobody has shows nothing.
-fn find_shown_target(server: Server, command: Command) -> Option<Target> {
+fn find_display_target(server: Server, command: Command) -> Option<Target> {
     if (try find_target(server, command, .Pane)).ok() is .Some(target) { return .Some(target) }
-    let current = find_current_target(server, command.caller)
+    let current_target = find_current_target(server, command.caller)
     let window_position = match split_target(command.find_value('t')?, .Pane) {
         .InSession { session, window, .. } => {
             let session_position = find_target_session_position(server, session)?
-            let named: Option<u64> = match window {
-                .Some(text) => find_target_window_position(server, session_position, text),
+            let named_window_position: Option<u64> = match window {
+                .Some(window_text) => find_target_window_position(server, session_position, window_text),
                 .None => .None,
             }
-            named ?? find_current_window_position(server, session_position)?
+            named_window_position ?? find_current_window_position(server, session_position)?
         },
-        .WindowHere { window, .. } => {
-            let session_position = current?.session_position
+        .WindowInCurrentSession { window, .. } => {
+            let session_position = current_target?.session_position
             find_target_window_position(server, session_position, window)
                 ?? find_current_window_position(server, session_position)?
         },
-        .WindowAnywhere { window, .. } => find_window_position_anywhere(server, current, window)?,
-        .PaneHere(_) => find_current_window_position(server, current?.session_position)?,
-        .Current | .PaneAnywhere(_) => return .None,
+        .WindowOrSession { window, .. } => find_window_position_by_window_or_session(server, current_target, window)?,
+        .PaneInCurrentWindow(_) => find_current_window_position(server, current_target?.session_position)?,
+        .Current | .PaneWindowOrSession(_) => return .None,
     }
     find_window_target(server, window_position)
 }
 
 /// A colon ends the session's name and a period the window's. A bare word means what the command asks for, unless
-/// it starts with the mark of an ID.
+/// it starts with the $, @ or % of an ID.
 fn split_target(text: str, kind: TargetKind) -> TargetText {
     let colon = (try text.find(":")).ok()
-    let place = if colon is .Some(position) { text[position + 1..text.len()].clone() } else { text.clone() }
-    let period = (try place.find(".")).ok()
+    let window_and_pane = if colon is .Some(position) { text[position + 1..text.len()].clone() } else { text.clone() }
+    let period = (try window_and_pane.find(".")).ok()
     if colon.is_none() && period.is_none() { return read_bare_target(text, kind) }
-    let window_end = period ?? place.len()
-    let window = read_target_part(place[0..window_end].clone())
+    let window_end = period ?? window_and_pane.len()
+    let window = read_target_part(window_and_pane[0..window_end].clone())
     let pane: Option<str> = match period {
-        .Some(position) => read_target_part(place[position + 1..place.len()].clone()),
+        .Some(position) => read_target_part(window_and_pane[position + 1..window_and_pane.len()].clone()),
         .None => .None,
     }
     if colon is .Some(position) && position > 0 {
         return .InSession { session: text[0..position].clone(), window, pane }
     }
     if window is .Some(window_text) {
-        if colon.is_some() { return .WindowHere { window: window_text, pane } }
-        return .WindowAnywhere { window: window_text, pane }
+        if colon.is_some() { return .WindowInCurrentSession { window: window_text, pane } }
+        return .WindowOrSession { window: window_text, pane }
     }
-    if pane is .Some(pane_text) { .PaneHere(pane_text) } else { .Current }
+    if pane is .Some(pane_text) { .PaneInCurrentWindow(pane_text) } else { .Current }
 }
 
 fn read_bare_target(text: str, kind: TargetKind) -> TargetText {
     if text.is_empty() { return .Current }
-    let meant_kind: TargetKind = match text.byte(0) {
+    let named_kind: TargetKind = match text.byte(0) {
         '$' => .Session,
         '@' => .Window,
         '%' => .Pane,
         _ => kind,
     }
-    match meant_kind {
+    match named_kind {
         .Session => .InSession { session: text.clone(), window: .None, pane: .None },
-        .Window => .WindowAnywhere { window: shorten_sign_name(text), pane: .None },
-        .Pane => .PaneAnywhere(shorten_sign_name(text)),
+        .Window => .WindowOrSession { window: shorten_special_token(text), pane: .None },
+        .Pane => .PaneWindowOrSession(shorten_special_token(text)),
     }
 }
 
 fn read_target_part(move text: str) -> Option<str> {
-    if text.is_empty() { .None } else { .Some(shorten_sign_name(text)) }
+    if text.is_empty() { .None } else { .Some(shorten_special_token(text)) }
 }
 
-/// These signs have a long name as well, and tmux's messages show the sign.
-fn shorten_sign_name(text: str) -> str {
+/// tmux's special tokens have a long and a short form, and its messages show the short one.
+fn shorten_special_token(text: str) -> str {
     match text {
         "{start}" => "^",
         "{end}" => "$$",
@@ -151,124 +156,135 @@ fn find_current_window_position(server: Server, session_position: u64) -> Option
 /// By $ID, then the exact name, then the only name that starts with it, then a pattern.
 fn find_target_session_position(server: Server, text: str) -> Option<u64> {
     if text.starts_with("$") { return find_session_position(server, SessionID { number: read_id_number(text)? }) }
-    if find_named_session_position(server, drop_exact_mark(text)) is .Some(position) { return .Some(position) }
+    let exact_name = strip_exact_match_prefix(text)
+    if find_session_position_by_name(server, exact_name) is .Some(position) { return .Some(position) }
     if text.starts_with("=") { return .None }
     let names: Vec<str> = [session.name.clone() for session in server.sessions]
     find_only_match(names, text)
 }
 
 /// `=api` means exactly api, where `api` could also be the beginning of a name.
-fn drop_exact_mark(text: str) -> str { std.text.strip_prefix(text, "=") ?? text.clone() }
+fn strip_exact_match_prefix(text: str) -> str { std.text.strip_prefix(text, "=") ?? text.clone() }
 
-/// By @ID, then its sign, its index, the exact name, the only name that starts with it, and last a pattern.
+/// By @ID, then its special token, its index, the exact name, the only name that starts with it, and last a pattern.
 fn find_target_window_position(server: Server, session_position: u64, text: str) -> Option<u64> {
     let session_id = server.sessions[session_position].id
     if text.starts_with("@") {
         let window_position = find_window_position(server, WindowID { number: read_id_number(text)? })?
         return if server.windows[window_position].session_id == session_id { .Some(window_position) } else { .None }
     }
-    if find_signed_window_position(server, session_position, text) is .Some(position) { return .Some(position) }
+    if find_window_position_by_special_token(server, session_position, text) is .Some(position) {
+        return .Some(position)
+    }
     if parse_number(text) is .Some(index) {
-        if find_indexed_window_position(server, session_id, index) is .Some(position) { return .Some(position) }
+        if find_window_position_by_index(server, session_id, index) is .Some(position) { return .Some(position) }
     }
     let positions = fetch_window_positions(server, session_id)
-    let exact_name = drop_exact_mark(text)
-    let named: Vec<u64> = [position for position in positions if server.windows[position].name == exact_name]
-    if named.len() == 1 { return .Some(named[0]) }
-    if named.len() > 1 || text.starts_with("=") { return .None }
+    let exact_name = strip_exact_match_prefix(text)
+    let exact_name_positions: Vec<u64> = [
+        position for position in positions if server.windows[position].name == exact_name
+    ]
+    if exact_name_positions.len() == 1 { return .Some(exact_name_positions[0]) }
+    if exact_name_positions.len() > 1 || text.starts_with("=") { return .None }
     let names: Vec<str> = [server.windows[position].name.clone() for position in positions]
     .Some(positions[find_only_match(names, text)?])
 }
 
-/// ^ is the first window, $ the last and ! the one you were in before. + and - go on from the current one and start
-/// over at the end, by as many windows as the number after them says.
-fn find_signed_window_position(server: Server, session_position: u64, text: str) -> Option<u64> {
+/// ^ is the first window, $ the last one by index and ! the one you were in before. + and - count on from the
+/// current window by the number after them, and start over at the other end.
+fn find_window_position_by_special_token(server: Server, session_position: u64, text: str) -> Option<u64> {
     let positions = fetch_window_positions(server, server.sessions[session_position].id)
-    let last = positions.len() - 1
     match text {
         "^" => return .Some(positions[0]),
-        "$$" => return .Some(positions[last]),
-        "!" => return find_window_position(server, find_earlier_window_id(server.sessions[session_position])?),
+        "$$" => return .Some(positions[positions.len() - 1]),
+        "!" => return find_window_position(server, find_last_window_id(server.sessions[session_position])?),
         _ => {},
     }
     if !text.starts_with("+") && !text.starts_with("-") { return .None }
     let current_window_id = server.sessions[session_position].current_window_id
-    let current = positions.find_index { position => server.windows[position].id == current_window_id }?
-    let asked_distance = if text.len() == 1 { 1 } else { parse_number(text[1..text.len()]) ?? 0 }
-    let distance = asked_distance % positions.len()
+    let current_window_order = positions.find_index { position => server.windows[position].id == current_window_id }?
+    // tmux reads a number it can't read as 0 here, which is the current window.
+    let requested_distance = if text.len() == 1 { 1 } else { parse_number(text[1..text.len()]) ?? 0 }
+    let distance = requested_distance % positions.len()
     let steps = if text.starts_with("+") { distance } else { positions.len() - distance }
-    .Some(positions[(current + steps) % positions.len()])
+    .Some(positions[(current_window_order + steps) % positions.len()])
 }
 
-/// Looks in the session you're in. An @ID is found in any session.
-fn find_window_position_here(server: Server, current: Option<Target>, text: str) -> Option<u64> {
+/// An @ID is found in any session.
+fn find_window_position_in_current_session(server: Server, current_target: Option<Target>, text: str) -> Option<u64> {
     if text.starts_with("@") { return find_window_position(server, WindowID { number: read_id_number(text)? }) }
-    find_target_window_position(server, current?.session_position, text)
+    find_target_window_position(server, current_target?.session_position, text)
 }
 
-/// Looks in the session you're in, and then for a session with this name.
-fn find_window_position_anywhere(server: Server, current: Option<Target>, text: str) -> Option<u64> {
-    if find_window_position_here(server, current, text) is .Some(window_position) { return .Some(window_position) }
+/// Looks for a window in the session you're in, and then for a session with this name.
+fn find_window_position_by_window_or_session(server: Server, current_target: Option<Target>, text: str) -> Option<u64> {
+    let window_position = find_window_position_in_current_session(server, current_target, text)
+    if window_position.is_some() { return window_position }
     if text.starts_with("@") { return .None }
-    find_current_window_position(server, find_target_session_position(server, drop_exact_mark(text))?)
+    find_current_window_position(server, find_target_session_position(server, strip_exact_match_prefix(text))?)
 }
 
 /// A window has one pane until btmux can split it, so the only index is 0, and the next pane is the same one.
 fn find_pane_in_window(server: Server, window_position: u64, text: str) -> Option<Target> {
     let target = find_window_target(server, window_position)?
     let pane_id = server.panes[target.pane_position].id
-    let is_meant = match text {
+    let is_this_pane = match text {
         "+" | "-" => true,
         pane_text if pane_text.starts_with("%") => read_id_number(pane_text)? == pane_id.number,
         pane_text => parse_number(pane_text)? == 0,
     }
-    if is_meant { .Some(target) } else { .None }
+    if is_this_pane { .Some(target) } else { .None }
 }
 
-/// Looks in the window you're in. A %ID is found in any window.
-fn find_pane_here(server: Server, current: Option<Target>, text: str) -> Option<Target> {
+/// A %ID is found in any window.
+fn find_pane_in_current_window(server: Server, current_target: Option<Target>, text: str) -> Option<Target> {
     if text.starts_with("%") {
         return find_pane_target(server, find_pane_position(server, PaneID { number: read_id_number(text)? })?)
     }
-    find_pane_in_window(server, current?.window_position, text)
+    find_pane_in_window(server, current_target?.window_position, text)
 }
 
-/// Looks in the window you're in, and then for a window or a session with this name.
-fn find_pane_anywhere(server: Server, current: Option<Target>, text: str) -> Option<Target> {
-    if find_pane_here(server, current, text) is .Some(target) { return .Some(target) }
+/// Looks for a pane in the window you're in, and then for a window or a session with this name.
+fn find_pane_by_pane_window_or_session(server: Server, current_target: Option<Target>, text: str) -> Option<Target> {
+    if find_pane_in_current_window(server, current_target, text) is .Some(target) { return .Some(target) }
     // tmux takes = only for a session or a window, so `send-keys -t =api` finds nothing there either.
     if text.starts_with("%") || text.starts_with("=") { return .None }
-    find_window_target(server, find_window_position_anywhere(server, current, text)?)
+    find_window_target(server, find_window_position_by_window_or_session(server, current_target, text)?)
 }
 
+/// The position of the only name that starts with the text, or else of the only one that matches it as a pattern.
 fn find_only_match(names: Vec<str>, text: str) -> Option<u64> {
-    let starting: Vec<u64> = [position for position in 0..names.len() if names[position].starts_with(text)]
-    if starting.len() == 1 { return .Some(starting[0]) }
-    if starting.len() > 1 { return .None }
-    let matching: Vec<u64> = [position for position in 0..names.len() if matches_pattern(names[position], text)]
-    if matching.len() == 1 { .Some(matching[0]) } else { .None }
+    let prefix_match_positions: Vec<u64> = [
+        position for position in 0..names.len() if names[position].starts_with(text)
+    ]
+    if prefix_match_positions.len() == 1 { return .Some(prefix_match_positions[0]) }
+    if prefix_match_positions.len() > 1 { return .None }
+    let pattern_match_positions: Vec<u64> = [
+        position for position in 0..names.len() if matches_pattern(names[position], text)
+    ]
+    if pattern_match_positions.len() == 1 { .Some(pattern_match_positions[0]) } else { .None }
 }
 
 /// The * and ? of a shell pattern. After a * that took too little, it goes back and lets the * take one more.
 fn matches_pattern(name: str, pattern: str) -> bool {
-    let (name_at, pattern_at): (u64, u64) = (0, 0)
-    let (star_at, name_after_star): (Option<u64>, u64) = (.None, 0)
-    while name_at < name.len() {
-        let wanted = if pattern_at < pattern.len() { pattern.byte(pattern_at) } else { 0 }
+    let (name_position, pattern_position): (u64, u64) = (0, 0)
+    let (star_position, name_position_after_star): (Option<u64>, u64) = (.None, 0)
+    while name_position < name.len() {
+        let wanted = if pattern_position < pattern.len() { pattern.byte(pattern_position) } else { 0 }
         if wanted == '*' {
-            star_at = .Some(pattern_at)
-            name_after_star = name_at
-            pattern_at += 1
-        } else if wanted == '?' || wanted == name.byte(name_at) {
-            name_at += 1
-            pattern_at += 1
+            star_position = .Some(pattern_position)
+            name_position_after_star = name_position
+            pattern_position += 1
+        } else if wanted == '?' || wanted == name.byte(name_position) {
+            name_position += 1
+            pattern_position += 1
         } else {
-            let .Some(star) = star_at else { return false }
-            name_after_star += 1
-            name_at = name_after_star
-            pattern_at = star + 1
+            let .Some(star) = star_position else { return false }
+            name_position_after_star += 1
+            name_position = name_position_after_star
+            pattern_position = star + 1
         }
     }
-    while pattern_at < pattern.len() && pattern.byte(pattern_at) == '*' { pattern_at += 1 }
-    pattern_at == pattern.len()
+    while pattern_position < pattern.len() && pattern.byte(pattern_position) == '*' { pattern_position += 1 }
+    pattern_position == pattern.len()
 }

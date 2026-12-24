@@ -22,7 +22,7 @@ fn encode_key_word(word: str, cursor_keys: CursorKeys) -> str {
 
 fn encode_plain_key(name: str, modifiers: KeyModifiers) -> Option<str> {
     let lower_name = std.text.lower(name)
-    let plain = match lower_name {
+    let key = match lower_name {
         "enter" => "\r",
         "escape" => "\u{1b}",
         "space" => " ",
@@ -38,12 +38,12 @@ fn encode_plain_key(name: str, modifiers: KeyModifiers) -> Option<str> {
             else { return .None }
         },
     }
-    let sent = if modifiers.control { press_control(plain) } else { plain }
-    .Some(if modifiers.alt { "\u{1b}$sent" } else { sent })
+    let typed = if modifiers.control { encode_control_key(key) } else { key }
+    .Some(if modifiers.alt { "\u{1b}$typed" } else { typed })
 }
 
-/// A key that Ctrl doesn't change is sent as it is.
-fn press_control(key: str) -> str {
+/// What Ctrl makes of a key. A key that Ctrl doesn't change is sent as it is.
+fn encode_control_key(key: str) -> str {
     if key.len() != 1 { return key.clone() }
     let character = key.byte(0)
     let code: u32 = match character {
@@ -58,24 +58,26 @@ fn press_control(key: str) -> str {
         letter if (letter >= 'a' && letter <= 'z') || (letter >= 'A' && letter <= '_') => (letter & 0x1f).to_u32(),
         _ => return key.clone(),
     }
-    let sent = ""
-    sent.push_char(std.text.Char(code))
-    sent
+    let control_key = ""
+    control_key.push_char(std.text.Char(code))
+    control_key
 }
 
 /// Arrows and F1 to F4 change shape when the program asked for application keys, or when you hold Shift, Alt or Ctrl.
 fn encode_special_key(name: str, modifiers: KeyModifiers, cursor_keys: CursorKeys) -> Option<str> {
     let lower_name = std.text.lower(name)
-    let code = list_key_codes().find({ code => code.names.any({ known => std.text.lower(known) == lower_name }) })?
+    let key_code = list_key_codes().find({ key_code => {
+        key_code.names.any({ known_name => std.text.lower(known_name) == lower_name })
+    } })?
     let modifier_number = encode_modifiers(modifiers)
     if modifier_number > 1 {
-        let start = if code.start.is_empty() { "1" } else { code.start.clone() }
-        return .Some("\u{1b}[$start;$modifier_number${code.end}")
+        let start = if key_code.start.is_empty() { "1" } else { key_code.start.clone() }
+        return .Some("\u{1b}[$start;$modifier_number${key_code.end}")
     }
-    let is_function_key = code.start.is_empty() && code.names[0].starts_with("F")
-    let is_arrow = code.start.is_empty() && !is_function_key
-    if is_function_key || (is_arrow && cursor_keys == .Application) { return .Some("\u{1b}O${code.end}") }
-    .Some("\u{1b}[${code.start}${code.end}")
+    let is_function_key = key_code.start.is_empty() && key_code.names[0].starts_with("F")
+    let is_arrow = key_code.start.is_empty() && !is_function_key
+    if is_function_key || (is_arrow && cursor_keys == .Application) { return .Some("\u{1b}O${key_code.end}") }
+    .Some("\u{1b}[${key_code.start}${key_code.end}")
 }
 
 /// Terminals write held keys as one number: 1, plus 1 for Shift, 2 for Alt and 4 for Ctrl.

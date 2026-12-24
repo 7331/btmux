@@ -3,7 +3,7 @@ namespace btmux
 // tmux 3.5a's own formats, to the last space.
 const SESSION_LIST_FORMAT: str = r"#{session_name}: #{session_windows} windows (created #{t:session_created})#{?session_attached, (attached),}"
 const WINDOW_LIST_FORMAT: str = r"#{window_index}: #{window_name}#{window_raw_flags} (#{window_panes} panes) [#{window_width}x#{window_height}] [layout #{window_layout}] #{window_id}#{?window_active, (active),}"
-const EVERY_WINDOW_LIST_FORMAT: str = r"#{session_name}:#{window_index}: #{window_name}#{window_raw_flags} (#{window_panes} panes) [#{window_width}x#{window_height}] "
+const ALL_WINDOWS_LIST_FORMAT: str = r"#{session_name}:#{window_index}: #{window_name}#{window_raw_flags} (#{window_panes} panes) [#{window_width}x#{window_height}] "
 /// list-panes says which window a pane is in when it lists more than one, and with -a which session too.
 const PANE_SESSION_FORMAT: str = r"#{session_name}:"
 const PANE_WINDOW_FORMAT: str = r"#{window_index}."
@@ -13,5 +13,6 @@ const DEAD_PANE_FORMAT: str = r"Pane is dead (#{?#{!=:#{pane_dead_status},},stat
 /// Formats can hold formats. Nobody writes them deeper than this.
 const MAXIMUM_FORMAT_DEPTH: u64 = 32
 const DATE_FORMAT: str = "%a %b %e %H:%M:%S %Y"
-const HOST_NAME_FILE: str = "/proc/sys/kernel/hostname"
 const NANOSECONDS_PER_SECOND: i64 = 1_000_000_000
+/// The last second Blood's clock can hold, in the year 2262.
+const MAXIMUM_TIME_SECONDS: i64 = 9_223_372_036

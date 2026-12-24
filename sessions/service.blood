@@ -5,11 +5,11 @@ fn create_session(mut server: Server, body: SessionCreateBody)
     needs { std.sys.Host, std.os.Libc, pty.PtySys } fails { SessionError, PaneError } {
     let session_id = SessionID { number: server.next_session_number }
     let name = match body.session_name {
-        .Some(asked_name) => clean_session_name(asked_name),
-        .None => find_free_number(server),
+        .Some(requested_name) => clean_session_name(requested_name),
+        .None => find_free_session_name(server),
     }
     if name.is_empty() { fail SessionError.NameEmpty }
-    if find_named_session_position(server, name).is_some() { fail SessionError.NameTaken(name) }
+    if find_session_position_by_name(server, name).is_some() { fail SessionError.NameTaken(name) }
     let window_id = create_window(mut server, WindowCreateBody {
         index: 0,
         name: body.window_name.clone(),
@@ -25,7 +25,7 @@ fn create_session(mut server: Server, body: SessionCreateBody)
         name,
         created_at_seconds: fetch_now_seconds(),
         current_window_id: window_id,
-        earlier_window_ids: [],
+        last_window_ids: [],
         size: body.size,
         options: NO_OPTIONS,
     })
@@ -35,9 +35,10 @@ fn create_session(mut server: Server, body: SessionCreateBody)
 /// tmux uses . and : inside targets, so a name can't have them.
 fn clean_session_name(name: str) -> str { name.replace(".", "_").replace(":", "_") }
 
-fn find_free_number(server: Server) -> str {
+/// The session's own number, or the next one that no session has as its name.
+fn find_free_session_name(server: Server) -> str {
     let number = server.next_session_number
-    while find_named_session_position(server, "$number").is_some() { number += 1 }
+    while find_session_position_by_name(server, "$number").is_some() { number += 1 }
     "$number"
 }
 
@@ -45,24 +46,23 @@ fn find_session_position(server: Server, session_id: SessionID) -> Option<u64> {
     server.sessions.find_index { session => session.id == session_id }
 }
 
-fn find_named_session_position(server: Server, name: str) -> Option<u64> {
+fn find_session_position_by_name(server: Server, name: str) -> Option<u64> {
     server.sessions.find_index { session => session.name == name }
 }
 
-/// The window you were in before the current one.
-fn find_earlier_window_id(session: Session) -> Option<WindowID> {
-    if session.earlier_window_ids.is_empty() { return .None }
-    .Some(session.earlier_window_ids[session.earlier_window_ids.len() - 1])
+fn find_last_window_id(session: Session) -> Option<WindowID> {
+    if session.last_window_ids.is_empty() { return .None }
+    .Some(session.last_window_ids[session.last_window_ids.len() - 1])
 }
 
-/// Closes a session with everything in it.
+/// Closes every window of a session. The session goes with the last one.
 fn close_session(mut server: Server, session_id: SessionID) needs { std.sys.Host, std.os.Libc, pty.PtySys } {
     while server.windows.find_index({ window => window.session_id == session_id }) is .Some(position) {
         close_window(mut server, server.windows[position].id)
     }
 }
 
-fn fetch_session_positions_by_name(server: Server) -> Vec<u64> {
+fn fetch_session_positions_sorted_by_name(server: Server) -> Vec<u64> {
     let positions: Vec<u64> = [position for position in 0..server.sessions.len()]
     positions.sort_by_key { position => server.sessions[position].name.clone() }
     positions
