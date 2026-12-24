@@ -1,0 +1,54 @@
+namespace btmux
+
+// Ways this can fail: agents that start at the same moment get a server each, one stuck program or client holds up
+// everybody else, the server stays behind after its last session.
+
+const AGENT_COUNT: u64 = 30
+/// Typed twenty times, this is more than a program that stopped reading may have waiting.
+const LONG_INPUT: str = "\"$$(head -c 60000 /dev/zero | tr '\\0' x)\""
+
+fn run_btmux(folder: str, call: str) -> std.sys.Output needs { std.sys.Host } fails { std.sys.IoError } {
+    let outputs = std.sys.run_batch([build_test_command(folder, "$BTMUX_PROGRAM $call")], 1)?
+    outputs[0].clone()
+}
+
+test "thirty agents that start at once share one server, and it goes with the last session" {
+    provide { std.sys.Host } {
+        let folder = open_comparison("start")?
+        defer close_comparison(folder)
+        let starts: Vec<std.sys.Command> = []
+        for number in 0..AGENT_COUNT {
+            starts.push(build_test_command(folder, "$BTMUX_PROGRAM new-session -d -s agent$number cat"))
+        }
+        for started in std.sys.run_batch(starts, AGENT_COUNT)? { assert started.stderr == "" }
+        assert run_btmux(folder, "list-sessions -F '#{pid}' | sort | uniq -c | wc -l")?.stdout.trim() == "1"
+        assert run_btmux(folder, "list-sessions | wc -l")?.stdout.trim() == "$AGENT_COUNT"
+        for number in 0..AGENT_COUNT { assert run_btmux(folder, "kill-session -t =agent$number")?.stderr == "" }
+        assert run_btmux(folder, "list-sessions")?.stderr.starts_with("no server running")
+    }
+}
+
+test "a program that stops reading, a flood of output and a rubbish request hold up nobody" {
+    provide { std.sys.Host, std.os.Libc } {
+        let folder = open_comparison("stuck")?
+        defer close_comparison(folder)
+        assert run_btmux(folder, "new-session -d -s stuck 'stty raw -echo; echo ready; sleep 100'")?.stderr == ""
+        assert run_btmux(folder, "new-session -d -s flood 'yes a long line of output'")?.stderr == ""
+        for _ in 0..20u64 { let _ = run_btmux(folder, "send-keys -t stuck -l $LONG_INPUT")? }
+        let answer = run_btmux(folder, "send-keys -t stuck -l $LONG_INPUT")?
+        assert answer.stderr == "the program in this pane isn't reading its input\n"
+        let socket_path = "${folder}/btmux-${std.os.current_euid() ?? 0}/compare"
+        let half_a_request = std.os.unix_connect(socket_path)?
+        defer std.os.close_quiet(move half_a_request)
+        std.os.send_all(half_a_request, [0, 0, 0, 200, 1])?
+        let rubbish = std.os.unix_connect(socket_path)?
+        defer std.os.close_quiet(move rubbish)
+        std.os.send_all(rubbish, [255, 255, 255, 255, 255])?
+        assert run_btmux(folder, "list-sessions -F '#{session_name}'")?.stdout == "flood\nstuck\n"
+        assert run_btmux(folder, "kill-server")?.stderr == ""
+        for _ in 0..WAIT_ATTEMPTS {
+            if run_btmux(folder, "list-sessions")?.stderr.starts_with("no server running") { return }
+        }
+        fail TestError.AnswersDiffer
+    }
+}
